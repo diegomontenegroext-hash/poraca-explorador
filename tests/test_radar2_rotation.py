@@ -2,7 +2,7 @@ import copy,json,sys,tempfile,unittest
 from pathlib import Path
 from datetime import datetime,timedelta,timezone
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'radar2'))
-from rotation import initial,select,claim,complete,adaptive_query_budget
+from rotation import initial,select,claim,complete,adaptive_query_budget,admit_discovered,reviewed_source_hints
 from unittest.mock import patch
 from collector import Collector
 class Rotation(unittest.TestCase):
@@ -54,6 +54,22 @@ class Rotation(unittest.TestCase):
   self.assertEqual(batch['batch']['due_remaining_at_claim'],18)
   self.assertEqual(len(batch['accounts']),15)
   self.assertEqual(len({a['username'] for a in batch['accounts']}),15)
+ def test_reviewed_theatre_sources_preserve_daily_admission(self):
+  hints=reviewed_source_hints()
+  self.assertEqual(list(hints),['teatroestudiolp','teatropractico','denissevanderploeg','teatroescape'])
+  original=set(self.state['accounts'])
+  with patch('rotation.read',return_value=self.state), patch('rotation.cas',return_value=True), patch('rotation.now',return_value=self.at):
+   first=admit_discovered(None,[])
+   second=admit_discovered(None,[])
+  self.assertEqual(len(first['admitted']),1)
+  self.assertEqual(second['admitted'],[])
+  self.assertTrue(original.issubset(self.state['accounts']))
+  self.assertEqual(len(self.state['accounts']),len(original)+1)
+  self.assertEqual(self.state['accounts']['teatroestudiolp']['official_eligibility'],'not_checked')
+  self.assertEqual(len(self.state['discovered_candidates']),4)
+  with patch('rotation.read',return_value=self.state), patch('rotation.cas',return_value=True), patch('rotation.now',return_value=self.at+timedelta(days=1)):
+   third=admit_discovered(None,[])
+  self.assertEqual(third['admitted'][0]['username'],'teatropractico')
  def test_index_excerpt_never_fetches_or_asserts_date(self):
   with tempfile.TemporaryDirectory() as out:
    c=Collector(out)

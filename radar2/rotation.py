@@ -195,13 +195,44 @@ def source_hints(proposals):
             hints[username]={'username':username,'handle':username,'name':e['name'],'evidence_url':e.get('evidence_url') or p.get('document_url'),'evidence':organizer,'discovery_state':'explicit_local_organizer_link_pending_meta_eligibility'}
     return hints
 
+REVIEWED_LOCAL_SOURCES = [
+  [
+    "teatroestudiolp",
+    "Teatro Estudio",
+    "https://www.novalaplata.com/nota.asp?id=267415&id_tiponota=9&t=La-Leona-vuelve-a-escena-con-tres-funciones-unicas-en-el-Teatro-Estudio"
+  ],
+  [
+    "teatropractico",
+    "Teatro Práctico",
+    "https://www.instagram.com/teatropractico/"
+  ],
+  [
+    "denissevanderploeg",
+    "Denisse Van Der Ploeg",
+    "https://www.alternativateatral.com.ar/persona106236-denisse-van-der-ploeg"
+  ],
+  [
+    "teatroescape",
+    "Teatro El Escape",
+    "https://www.alternativateatral.com/espacio5168-teatro-el-escape"
+  ]
+]
+
+def reviewed_source_hints():
+    """Owner-reviewed source identities; not proof of Meta eligibility or event admission."""
+    return {u:{'username':u,'handle':u,'name':name,'evidence_url':url,
+               'disciplines':['teatro'],'kind':'organizador','status':'propuesta',
+               'discovery_state':'reviewed_local_source_pending_meta_eligibility'}
+            for u,name,url in REVIEWED_LOCAL_SOURCES}
+
 def admit_discovered(conn,proposals):
     """At most one new source per ART day, cap 200; preserve original roster.
     Discovery authorizes a bounded official attempt, never identity approval.
     """
     from zoneinfo import ZoneInfo
     day=now().astimezone(ZoneInfo('America/Argentina/Buenos_Aires')).date().isoformat()
-    hints=source_hints(proposals)
+    reviewed=reviewed_source_hints()
+    hints={**source_hints(proposals),**reviewed}
     for _ in range(4):
         state=read(conn);version=state['version'];candidates=state.setdefault('discovered_candidates',{})
         for u,h in sorted(hints.items()):
@@ -209,7 +240,10 @@ def admit_discovered(conn,proposals):
         admitted=[]
         days=state.setdefault('source_admissions',{})
         if day not in days and len(state['accounts'])<200:
-            for u,h in sorted(candidates.items()):
+            ordered=list(reviewed)+sorted(u for u in candidates if u not in reviewed)
+            for u in ordered:
+                if u not in candidates:continue
+                h=candidates[u]
                 if u in state['accounts']:continue
                 state['accounts'][u]=dict(h,priority=2,review_count=0,last_review_at=None,last_attempt_at=None,next_review_at=None,result='discovered_not_attempted',official_eligibility='not_checked')
                 days[day]=u;admitted.append(h);break
