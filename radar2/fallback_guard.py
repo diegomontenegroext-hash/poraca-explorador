@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 from persist import execute
+from scheduled_dispatch import resolve_vercel_slot
 
 ZONE = ZoneInfo('America/Argentina/Buenos_Aires')
 # Old cron expressions are retained for historical attribution/tests, not configured.
@@ -121,7 +122,7 @@ def check_slot(conn, slot):
     """A completed slot wins; any incomplete claim blocks blind re-acquisition."""
     rows = execute(conn, """
     SELECT run_id, CASE
-      WHEN summary->>'dispatch_kind' IN ('chatgpt_primary','github_backup')
+      WHEN summary->>'dispatch_kind' IN ('chatgpt_primary','github_backup','vercel_primary')
         AND summary->>'status'='completed'
         AND coalesce(summary->'neon_readback'->>'status','')<>'completed'
       THEN 'unverified_completed' ELSE summary->>'status' END AS status
@@ -159,10 +160,14 @@ def verified_readback(read, write):
     return dict(read, status='completed')
 
 
-def operational_slot(event, schedule='', fallback_text='', now=None, dispatched_at=None):
+def operational_slot(event, schedule='', fallback_text='', now=None, dispatched_at=None, dispatch_inputs=None):
     """The new regime never runs an unscoped manual or historical pilot."""
     if event == 'schedule' and schedule not in BACKUP_CRONS:
         raise RuntimeError('OBSOLETE_OR_UNKNOWN_RADAR_SCHEDULE')
+    if event == 'workflow_dispatch' and dispatch_inputs and dispatch_inputs.get('origin') == 'vercel_primary':
+        if dispatched_at is None:
+            raise ValueError('MISSING_VERCEL_DISPATCH_TIME')
+        return resolve_vercel_slot(dispatch_inputs, SLOTS, ZONE, now or datetime.now(ZONE), dispatched_at)
     resolved = resolved_slot(event, schedule, fallback_text, now, dispatched_at)
     if not resolved:
         raise RuntimeError('UNSCOPED_RADAR_ACQUISITION_REQUIRES_REVIEW')

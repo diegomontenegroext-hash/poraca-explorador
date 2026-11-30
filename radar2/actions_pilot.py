@@ -283,7 +283,10 @@ def main():
     if (row['role'],row['project'],row['branch'])!=(ROLE,PROJECT,BRANCH) or row['can_write'] not in ('t',True):raise RuntimeError('LIMITED_WRITER_IDENTITY_FENCE')
     event=os.environ.get('GITHUB_EVENT_NAME')
     trigger=(ROOT/'ops/radar-fallback-trigger.txt').read_text() if event=='push' else ''
-    resolved=operational_slot(event,os.environ.get('RADAR2_SCHEDULE',''),trigger,dispatched_at=run_created_at())
+    dispatch_inputs={k:os.environ.get(v,'') for k,v in (
+        ('origin','RADAR2_DISPATCH_ORIGIN'),('slot_date','RADAR2_DISPATCH_DATE'),
+        ('slot_label','RADAR2_DISPATCH_LABEL'),('mode','RADAR2_MODE'))} if event=='workflow_dispatch' else None
+    resolved=operational_slot(event,os.environ.get('RADAR2_SCHEDULE',''),trigger,dispatched_at=run_created_at(),dispatch_inputs=dispatch_inputs)
     if resolved:
         slot_check=check_slot(conn,resolved['slot'])
         print(json.dumps({'slot_preflight':slot_check,'origin':resolved['origin']}))

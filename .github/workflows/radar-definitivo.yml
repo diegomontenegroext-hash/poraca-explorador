@@ -1,4 +1,5 @@
 name: Por Aca - Radar operativo (Radar 2 diario; legado manual)
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.origin == 'vercel_primary' && format('Radar2 vercel_primary {0}/{1} {2}', inputs.slot_date, inputs.slot_label, inputs.mode) || github.event.head_commit.message || github.event_name }}
 
 # S1-R: ChatGPT ordinary launch; GitHub schedule is backup +90m.
 # El job Radar Definitivo legado se omite en schedule; solo funciona por despacho manual explícito.
@@ -30,6 +31,21 @@ on:
           - full
           - verify_only
           - radar2_pilot
+      origin:
+        description: "Origen explícito del nuevo programador; vacío para verificación histórica"
+        type: string
+        required: false
+        default: ''
+      slot_date:
+        description: "Fecha civil ART YYYY-MM-DD"
+        type: string
+        required: false
+        default: ''
+      slot_label:
+        description: "Slot 05, 13 o 21"
+        type: string
+        required: false
+        default: ''
       credential_probe:
         description: "Manual verify_only: current / limited (secret separado, nunca ingesta)"
         required: false
@@ -270,6 +286,9 @@ jobs:
           META_GRAPH_VERSION: ${{ vars.META_GRAPH_VERSION }}
           RADAR2_SCHEDULE: ${{ github.event.schedule }}
           RADAR2_MODE: ${{ inputs.mode }}
+          RADAR2_DISPATCH_ORIGIN: ${{ inputs.origin }}
+          RADAR2_DISPATCH_DATE: ${{ inputs.slot_date }}
+          RADAR2_DISPATCH_LABEL: ${{ inputs.slot_label }}
           GITHUB_TOKEN: ${{ github.token }}
           META_APP_ID: ${{ vars.META_APP_ID }}
           META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
