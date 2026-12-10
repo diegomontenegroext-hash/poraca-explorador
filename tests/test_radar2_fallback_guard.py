@@ -5,7 +5,7 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'radar2'))
-from fallback_guard import resolved_slot,check_slot
+from fallback_guard import resolved_slot,check_slot,operational_slot,ExpiredBackupSlot,expired_backup_receipt
 
 ART=ZoneInfo('America/Argentina/Buenos_Aires')
 def at(day,hour,minute=0):
@@ -47,4 +47,32 @@ class FallbackGuards(unittest.TestCase):
  def test_slot_guard_failed_neon_attempt_blocks_automatic_retry(self):
   with patch('fallback_guard.execute',return_value={'rows':[{'run_id':'radar2-ghdaily-1-attempt1','status':'failed'}]}):
    self.assertEqual(check_slot('fake','2026-11-10/05')['action'],'BLOCK_UNRESOLVED')
+ def test_expired_backup_keeps_original_slot_across_midnight(self):
+  with self.assertRaises(ExpiredBackupSlot) as caught:
+   operational_slot('schedule','57 17 * * *',now=at('2026-12-10',4,19),dispatched_at=at('2026-12-10',4,19))
+  self.assertEqual(str(caught.exception),'SCHEDULE_SLOT_TOO_OLD')
+  self.assertEqual(caught.exception.slot,'2026-12-09/13')
+ def test_expired_backup_worker_delay_keeps_slot(self):
+  with self.assertRaises(ExpiredBackupSlot) as caught:
+   operational_slot('schedule','57 9 * * *',now=at('2026-12-10',23,27),dispatched_at=at('2026-12-10',6,57))
+  self.assertEqual(str(caught.exception),'BACKUP_SLOT_TOO_OLD')
+  self.assertEqual(caught.exception.slot,'2026-12-10/05')
+ def test_expired_backup_requires_verified_exact_slot_receipt(self):
+  exc=ExpiredBackupSlot('SCHEDULE_SLOT_TOO_OLD','2026-12-09/13')
+  with patch('fallback_guard.execute',return_value={'rows':[{'run_id':'verified'}]}) as query:
+   self.assertEqual(expired_backup_receipt('fake',exc),{'action':'SKIP_EXPIRED_BACKUP_COMPLETED','slot':'2026-12-09/13','reason':'SCHEDULE_SLOT_TOO_OLD','existing_run_id':'verified'})
+   sql=query.call_args.args[1]
+   self.assertIn("summary->>'status'='completed'",sql)
+   self.assertIn("summary->'neon_readback'->>'status'='completed'",sql)
+   self.assertEqual(query.call_args.args[2],['2026-12-09/13'])
+  with patch('fallback_guard.execute',return_value={'rows':[]}):
+   with self.assertRaises(ExpiredBackupSlot):expired_backup_receipt('fake',exc)
+  with patch('fallback_guard.execute',side_effect=RuntimeError('neon unavailable')):
+   with self.assertRaisesRegex(RuntimeError,'neon unavailable'):expired_backup_receipt('fake',exc)
+ def test_unknown_future_and_valid_schedule_keep_original_behavior(self):
+  with self.assertRaisesRegex(RuntimeError,'UNKNOWN'):
+   operational_slot('schedule','unknown',now=at('2026-12-10',7))
+  with self.assertRaisesRegex(ValueError,'FUTURE'):
+   operational_slot('schedule','57 9 * * *',now=at('2026-12-10',7),dispatched_at=at('2026-12-10',8))
+  self.assertEqual(operational_slot('schedule','57 9 * * *',now=at('2026-12-10',7),dispatched_at=at('2026-12-10',6,57))['slot'],'2026-12-10/05')
 if __name__=='__main__':unittest.main()

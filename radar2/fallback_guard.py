@@ -62,6 +62,31 @@ def run_created_at(env=None):
     return stamp
 
 
+class ExpiredBackupSlot(ValueError):
+    """A recognized backup expired; preserve its original slot and reason."""
+    def __init__(self, reason, slot):
+        super().__init__(reason)
+        self.slot = slot
+
+
+def expired_backup_receipt(conn, expired):
+    """Skip only a stale backup whose exact slot has a verified final receipt."""
+    if not isinstance(expired, ExpiredBackupSlot):
+        raise expired
+    rows = execute(conn, """
+    SELECT run_id FROM radar2.runs
+    WHERE summary->>'recovery_slot'=$1
+      AND summary->>'dispatch_kind' IN ('chatgpt_primary','github_backup','vercel_primary')
+      AND summary->>'status'='completed'
+      AND summary->'neon_readback'->>'status'='completed'
+    ORDER BY finished_at DESC LIMIT 1
+    """, [expired.slot])['rows']
+    if not rows:
+        raise expired
+    return dict(action='SKIP_EXPIRED_BACKUP_COMPLETED', slot=expired.slot,
+                reason=str(expired), existing_run_id=rows[0]['run_id'])
+
+
 def resolved_slot(event, schedule='', fallback_text='', now=None, dispatched_at=None):
     """Resolve from the explicit request or dispatch time; reject stale/invalid claims."""
     at = (now or datetime.now(ZONE)).astimezone(ZONE)
@@ -77,10 +102,13 @@ def resolved_slot(event, schedule='', fallback_text='', now=None, dispatched_at=
         offset = timedelta(minutes=90 if backup else 0)
         if scheduled + offset > dispatch:
             scheduled -= timedelta(days=1)
+        slot = f'{scheduled.date().isoformat()}/{label}'
         if dispatch - (scheduled + offset) > timedelta(hours=12 if backup else 23):
+            if backup:
+                raise ExpiredBackupSlot('SCHEDULE_SLOT_TOO_OLD', slot)
             raise ValueError('SCHEDULE_SLOT_TOO_OLD')
         if backup and at - scheduled >= timedelta(hours=18):
-            raise ValueError('BACKUP_SLOT_TOO_OLD')
+            raise ExpiredBackupSlot('BACKUP_SLOT_TOO_OLD', slot)
         return dict(slot=f'{scheduled.date().isoformat()}/{label}', mode=mode,
                     origin='github_backup' if backup else 'schedule',
                     nominal_at=scheduled.isoformat(), dispatch_created_at=dispatch.isoformat())

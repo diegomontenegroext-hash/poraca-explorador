@@ -15,7 +15,7 @@ from reconcile import reconcile
 import rotation
 from caption import interpret, VERSION as CAPTION_VERSION
 from runtime import resolve_mode, credential_health,announce_credential_health
-from fallback_guard import operational_slot,check_slot,run_created_at,claim_metadata,verified_readback
+from fallback_guard import operational_slot,check_slot,run_created_at,claim_metadata,verified_readback,ExpiredBackupSlot,expired_backup_receipt
 from checkpoint import Journal,restore_artifact
 from capabilities import PublicAccess, instagram_batch, discover_links, enrich_graph, persist_graph, carry_forward, supplement_representatives
 from instagram_official_pilot import acquire as official_ig_pilot
@@ -286,7 +286,16 @@ def main():
     dispatch_inputs={k:os.environ.get(v,'') for k,v in (
         ('origin','RADAR2_DISPATCH_ORIGIN'),('slot_date','RADAR2_DISPATCH_DATE'),
         ('slot_label','RADAR2_DISPATCH_LABEL'),('mode','RADAR2_MODE'))} if event=='workflow_dispatch' else None
-    resolved=operational_slot(event,os.environ.get('RADAR2_SCHEDULE',''),trigger,dispatched_at=run_created_at(),dispatch_inputs=dispatch_inputs)
+    dispatched_at=run_created_at()
+    try:
+        resolved=operational_slot(event,os.environ.get('RADAR2_SCHEDULE',''),trigger,dispatched_at=dispatched_at,dispatch_inputs=dispatch_inputs)
+    except ExpiredBackupSlot as expired:
+        receipt=expired_backup_receipt(conn,expired)
+        print(json.dumps(receipt))
+        if os.environ.get('GITHUB_STEP_SUMMARY'):
+            with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+                f.write('## Radar 2: expired backup skipped (verified completed slot)\n\n'+json.dumps(receipt)+'\n')
+        return
     if resolved:
         slot_check=check_slot(conn,resolved['slot'])
         print(json.dumps({'slot_preflight':slot_check,'origin':resolved['origin']}))
