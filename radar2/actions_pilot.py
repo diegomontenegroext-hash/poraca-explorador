@@ -254,7 +254,7 @@ def run_batch(conn,run_id,work,full,access,corrective=False,slot_context=None):
             rotation_status.update(status='completion_failed',error=type(e).__name__)
             official_pilot['rotation_state']='ROTATION_FAILED'
             print('::warning title=Instagram rotation::ROTATION_FAILED during finalization')
-    admissions=rotation.admit_discovered(conn,baseline(conn)) if full else {'status':'full_only_no_extra_acquisition'}
+    admissions=rotation.admit_discovered(conn,baseline(conn),include_lpa=True) if full else {'status':'full_only_no_extra_acquisition'}
     m=execute(conn,NEW_DISCOVERY_METRICS_SQL,[run_id,started_at])['rows'][0]
     metrics={k:int(v) for k,v in m.items()}
     attempts=manifest['instagram_attempts']
@@ -320,7 +320,7 @@ def main():
         second=replay(conn,rid+'-idempotence')
         after=execute(conn,'SELECT count(*) n FROM radar2.proposals')['rows'][0]['n']
         if middle!=after:raise RuntimeError('REPROCESSING_IDEMPOTENCE_FAILED')
-        admissions=rotation.admit_discovered(conn,baseline(conn))
+        admissions=rotation.admit_discovered(conn,baseline(conn),include_lpa=True)
         report={'first':first,'second':second,'source_admission':admissions,'counts':{'before':before,'after_first':middle,'after_second':after},'credential_health':health,'github_run_id':os.environ['GITHUB_RUN_ID'],'commit':os.environ.get('GITHUB_SHA'),'mode':'preserved_originals_replay_no_acquisition'}
         execute(conn,"UPDATE radar2.runs SET summary=summary || $2::jsonb WHERE run_id=$1",[rid,json.dumps(report)])
         print(json.dumps(report));return

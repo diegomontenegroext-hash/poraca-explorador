@@ -225,13 +225,113 @@ def reviewed_source_hints():
                'discovery_state':'reviewed_local_source_pending_meta_eligibility'}
             for u,name,url in REVIEWED_LOCAL_SOURCES}
 
-def admit_discovered(conn,proposals):
+# LPA-PORACA-01: reviewed channel identities, not Meta eligibility or event admission.
+LPA_REVIEWED_LOCAL_SOURCES = [
+  [
+    "laptra",
+    "Discos LAPTRA",
+    "https://billboard.ar/shows/ciclo-laptra-llega-a-lalala-todos-los-jueves-de-agosto/",
+    [
+      "musica",
+      "sello",
+      "produccion"
+    ],
+    "organizador"
+  ],
+  [
+    "lasalamancaok",
+    "La Salamanca — Centro Cultural y Peña",
+    "https://linktr.ee/circuitoculturalsur",
+    [
+      "musica",
+      "danza",
+      "comunidad"
+    ],
+    "organizador"
+  ],
+  [
+    "museoazzarini",
+    "Museo Musical Dr. Emilio Azzarini",
+    "https://unlp.edu.ar/transparencia/transparencia-proactiva/museos/",
+    [
+      "musica",
+      "patrimonio",
+      "exposiciones",
+      "formacion"
+    ],
+    "organizador"
+  ],
+  [
+    "radiofuturafm90.5",
+    "Radio Futura",
+    "https://linktr.ee/circuitoculturalsur",
+    [
+      "musica",
+      "comunidad",
+      "cultura"
+    ],
+    "curadora"
+  ],
+  [
+    "circuitoculturalsur.lp",
+    "Circuito Cultural Sur",
+    "https://linktr.ee/circuitoculturalsur",
+    [
+      "musica",
+      "arte",
+      "teatro",
+      "comunidad"
+    ],
+    "curadora"
+  ],
+  [
+    "magianegraletterpress",
+    "Magia Negra Letterpress",
+    "https://linktr.ee/circuitoculturalsur",
+    [
+      "arte_grafico",
+      "musica",
+      "talleres"
+    ],
+    "organizador"
+  ],
+  [
+    "en.bajada",
+    "En Bajada",
+    "https://inforbano.com.ar/2023/11/21/en-bajada-se-presentara-en-c-a-b-a/",
+    [
+      "musica",
+      "rock"
+    ],
+    "artista"
+  ],
+  [
+    "107faunos",
+    "107 Faunos",
+    "https://tn.com.ar/musica/recitales/2024/02/10/mas-que-una-discografica-o-un-festival-la-historia-de-laptra-el-colectivo-artistico-que-impulsa-al-indie/?outputType=amp",
+    [
+      "musica",
+      "rock"
+    ],
+    "artista"
+  ]
+]
+
+def lpa_reviewed_source_hints():
+    return {u:{'username':u,'handle':u,'name':name,'evidence_url':url,
+               'disciplines':disciplines,'kind':kind,'status':'propuesta',
+               'discovery_state':'reviewed_local_source_pending_meta_eligibility',
+               **({'circuit':'curaduria'} if kind=='curadora' else {})}
+            for u,name,url,disciplines,kind in LPA_REVIEWED_LOCAL_SOURCES}
+
+def admit_discovered(conn,proposals,include_lpa=False):
     """At most one new source per ART day, cap 200; preserve original roster.
     Discovery authorizes a bounded official attempt, never identity approval.
     """
     from zoneinfo import ZoneInfo
     day=now().astimezone(ZoneInfo('America/Argentina/Buenos_Aires')).date().isoformat()
     reviewed=reviewed_source_hints()
+    if include_lpa:reviewed.update(lpa_reviewed_source_hints())
     hints={**source_hints(proposals),**reviewed}
     for _ in range(4):
         state=read(conn);version=state['version'];candidates=state.setdefault('discovered_candidates',{})
