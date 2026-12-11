@@ -13,6 +13,7 @@ from collector import sha, utc
 from instagram import discover
 from capabilities import CULTURAL, norm
 from account_context import preflight
+from meta_profile import record_observation
 
 # Four cultural reference accounts, unchanged across days for a comparable sample.
 ACCOUNTS = ("guajira.bar", "lutitravelguide", "escenario40", "teatroargentinopba")
@@ -103,8 +104,9 @@ def acquire(collector, known_urls, rotating_accounts=(),include_controls=True,ex
 
     report["enabled"] = True
     # Each target is requested once only. Official errors never retry.
+    profile_enabled = True
     for username in accounts:
-        official = discover(username)
+        official = discover(username) if profile_enabled else discover(username, include_profile=False)
         report["queries_sent"] += 1
         summary = {"username": username, "preflight": preflight(username),
                    "checked_at": official.get("checked_at"),
@@ -119,6 +121,17 @@ def acquire(collector, known_urls, rotating_accounts=(),include_controls=True,ex
                    "meta_error_code": official.get("meta_error_code"),
                    "meta_error_subcode": official.get("meta_error_subcode"),
                    "meta_error_type": official.get("meta_error_type")}
+        profile = official.get('profile') or {}
+        if profile and official.get('status') in ('MEDIA_RETURNED', 'NO_MEDIA_RETURNED'):
+            summary['meta_profile_v1'] = record_observation(profile, summary['preflight'],
+                summary['latest_publication_at'], summary['checked_at'])
+        summary['profile_status'] = ('RETURNED' if 'meta_profile_v1' in summary else
+            'NOT_REQUESTED' if not profile_enabled else 'ND')
+        # An unsupported-field error must not sacrifice the rest of the batch.
+        # No retry, no extra request; resume legacy fields for remaining accounts.
+        if profile_enabled and official.get('meta_error_code') == 100:
+            profile_enabled = False
+            report['profile_field_fallback'] = True
         for post in (official.get("posts") or [])[:12]:
             url = post.get("permalink") or ""
             caption = post.get("caption") or ""
@@ -184,6 +197,7 @@ def acquire(collector, known_urls, rotating_accounts=(),include_controls=True,ex
     successful = [r for r in results if r["status"] in ("MEDIA_RETURNED", "NO_MEDIA_RETURNED")]
     report["accounts_successful"] = len(successful)
     report["accounts_failed"] = len(results) - len(successful)
+    report['profiles_returned'] = sum(r.get('profile_status') == 'RETURNED' for r in results)
     report["last_successful_query_at"] = max(
         (r["checked_at"] for r in successful if r.get("checked_at")), default=None)
     if not accounts:

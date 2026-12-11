@@ -7,6 +7,7 @@ import argparse,json,os,re
 from pathlib import Path
 from datetime import datetime,timedelta,timezone
 from persist import execute
+from meta_profile import merge_observation
 
 STATE_ID='radar2-instagram-rotation-state-v1'
 MAX_ROTATING_ACCOUNTS=20
@@ -134,6 +135,10 @@ def complete(conn,run_id,manifest):
                       'meta_error_subcode':official.get('meta_error_subcode'),
                       'operational_status':official.get('operational_status')}
                 a['official_last_result']=dict(safe,checked_at=official.get('checked_at') or timestamp(at),run_id=run_id)
+                a['meta_profile_last_attempt'] = {'status': official.get('profile_status', 'ND'),
+                    'observed_at': official.get('checked_at') or timestamp(at), 'run_id': run_id}
+                if official.get('meta_profile_v1') and official['status'] in ('MEDIA_RETURNED', 'NO_MEDIA_RETURNED'):
+                    a['meta_profile_v1'] = merge_observation(a.get('meta_profile_v1'), official['meta_profile_v1'])
                 a['official_attempt_count']=a.get('official_attempt_count',0)+1
                 a['last_result']['official']=safe
                 if official['status'] in ('MEDIA_RETURNED','NO_MEDIA_RETURNED'):
