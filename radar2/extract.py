@@ -88,6 +88,42 @@ def linked_program_rows(d,method,now):
   return rows
  return None
 
+def extract_alternativa_detail(c,d):
+    """Narrow Alternativa detail: retain other formats as document leads."""
+    u=urlsplit(d.get('url',''))
+    if (u.scheme!='https' or u.hostname not in ('www.alternativateatral.com','alternativateatral.com')
+        or u.username or u.password or u.query or u.fragment
+        or not re.fullmatch(r'/obra\d+-[a-z0-9-]+/?',u.path)
+        or d.get('source')!='Alternativa Teatral' or str(d.get('http_status'))!='200'
+        or d.get('final_url')!=d.get('url') or not re.fullmatch(r'[a-f0-9]{64}',d.get('sha256') or '')
+        or any(re.search(r'Event$',str(x.get('@type',''))) for x in c.structured(d))):
+        return False
+    titles=[n.text() for n in c.tree(d).walk() if n.tag=='h1' and n.text()]
+    raw=d.get('text','')
+    if len(titles)!=1 or not 4<=len(titles[0])<=180 or titles[0] not in raw:return False
+    title=titles[0]
+    venues=list(re.finditer(r'\bTEATRO ABIERTO\s+38 e/ 20 y 21 n 1263\s*\(mapa\)\s+La Plata\s*-\s*Buenos Aires\s*-\s*Argentina\b',raw,re.I))
+    if len(venues)!=1:return False
+    venue=venues[0]
+    tail=re.split(r'\b(?:Notas relacionadas|Alternativa Sobre nosotros)\b',raw[venue.end():],maxsplit=1,flags=re.I)[0]
+    if re.search(r'\b(?:cancelad[oa]|suspendid[oa]|reprogramad[oa])\b',raw,re.I):return False
+    hits=list(re.finditer(r'\b(lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\s*-\s*([01]?\d|2[0-3]):([0-5]\d)\s*hs\s*-\s*(\d{1,2})/(\d{1,2})/(20\d{2})\b',tail,re.I))
+    if len(hits)!=1:return False
+    m=hits[0]
+    try:
+        fetched=datetime.fromisoformat(d['fetched_at'])
+        if fetched.tzinfo is None:return False
+        now=fetched.astimezone(ZoneInfo('America/Argentina/Buenos_Aires')).date()
+        day=datetime(int(m[6]),int(m[5]),int(m[4])).date()
+    except (ValueError,KeyError,TypeError):return False
+    if ('lunes','martes','miercoles','jueves','viernes','sabado','domingo')[day.weekday()]!=norm(m[1]) or not now<=day<=now+timedelta(days=120):return False
+    date=day.isoformat();hour=f'{int(m[2]):02}:{m[3]}'
+    block=raw[venue.start():venue.end()+m.end()]
+    key=c.add(d,title,date,hour,'Teatro Abierto','Teatro','observado_agenda',block)
+    if not key:return False
+    c.proposals[key].update(kind='event',acquisition_method='alternativa_detail_v1',parser_version='alternativa-detail-v1',source_document_sha256=d['sha256'],original_url=d['url'],document_type='evento_individual',source_role='secondary_publisher',event_status='scheduled_pending_review',publication_approved=False,field_evidence={'title':title,'date':m[0],'time':m[2]+':'+m[3],'venue':venue[0]},territory_resolution={'status':'source_stated_local','locality':'La Plata','basis':'explicit venue and locality on individual work detail'},date_basis='explicit weekday and numeric civil date in work detail')
+    return True
+
 def extract_document(c,d,accounts,method):
  from compound import interpret as compound_interpret,classify,VERSION as COMPOUND_VERSION
  if classify(d,accounts)['compound'] and any(p.get('document_url')==d['url'] and (json.loads(p['evidence']) if isinstance(p.get('evidence'),str) else p.get('evidence') or {}).get('parser_version')==COMPOUND_VERSION and (json.loads(p['evidence']) if isinstance(p.get('evidence'),str) else p.get('evidence') or {}).get('source_document_sha256')==d.get('sha256') for p in getattr(c,'baseline',[])):return []

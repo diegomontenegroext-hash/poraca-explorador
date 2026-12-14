@@ -396,7 +396,10 @@ class Collector:
                 links=[u for u in self.links(n) if re.search(r'/obra\d+',u)]
         for u in links[:8]:
             item=self.fetch(u,'Alternativa Teatral',d['url'])
-            if item and 'La Plata' in item['text']:self.document_lead(item)
+            if item and 'La Plata' in item['text']:
+                if self.reuse(item):continue
+                from extract import extract_alternativa_detail
+                if not extract_alternativa_detail(self,item):self.document_lead(item)
     def cultural_channels(self,only=None):
         channels=[
           ('https://compras.evento-simple.com/sunsetwinemix','Sunset Wine Mixology','sunsetwine.mixology'),
