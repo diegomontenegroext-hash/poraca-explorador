@@ -1,0 +1,30 @@
+name: PG35B
+on:
+  push:
+    branches: [pg35b-discovery-once]
+    paths: ['pg35b/run.py']
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.run_attempt == 1 && github.event.head_commit.message == 'PG35B single run'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Business Discovery
+        env:
+          META_IG_USER_ID: ${{ secrets.META_IG_USER_ID }}
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          META_GRAPH_VERSION: ${{ vars.META_GRAPH_VERSION }}
+          EXP: ${{ vars.META_TOKEN_EXPIRES_AT }}
+        run: python3 -I pg35b/run.py
+      - name: Local analysis
+        if: hashFiles('pg35b/input.mp4') != ''
+        run: bash pg35b/analyze.sh
+      - if: always()
+        run: |
+          rm -rf pg35b/input.mp4 pg35b/temporary
+          test ! -e pg35b/input.mp4 && test ! -e pg35b/temporary && echo cleaned
