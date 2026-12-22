@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 import radar_agenda_adapters as adapter
+from reloj_fijo import reloj_fijo
 import radar_definitivo as radar
 import radar_parallel as parallel
 
@@ -126,6 +127,7 @@ class EditorialPressTests(unittest.TestCase):
         # Old weekly articles must not displace the latest date slot.
         self.assertTrue(all("agenda semanal" in x[1] for x in links))
 
+    @reloj_fijo(2026,11,1,12)
     def test_espectaculos_section_exposes_recent_septimo_dia_agenda(self):
         # Current 01/11 article was linked from /espectaculos, NOT from
         # the legacy /ttags/espectaculos root. Retain the same source ID,

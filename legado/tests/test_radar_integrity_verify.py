@@ -284,7 +284,7 @@ class IndependentE2ECertificationTests(unittest.TestCase):
                          ("NOT_CERTIFIED_CONTRADICTORY_EDITORIAL_GATE", 2))
 
     def test_workflow_keeps_ingestion_separate(self):
-        yml = (ROOT / ".github/workflows/radar-definitivo.yml").read_text()
+        yml = (ROOT / "workflows/radar-definitivo-20261222.yml").read_text()
         self.assertIn("python3 src/radar_integrity_verify.py", yml)
         self.assertIn("if: steps.alcance.outputs.mode != 'verify_only'", yml)
         self.assertIn("if: success() && steps.alcance.outputs.mode == 'verify_only'", yml)

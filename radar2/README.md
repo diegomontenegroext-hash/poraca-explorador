@@ -1,5 +1,7 @@
 # Radar 2 — estado operativo al 06/11/2026 ART
 
+> **Actualización 22/12/2026:** el Radar está en pausa. El estado y los horarios vigentes están en el [README general](../README.md). Lo que sigue describe el corte del 06/11/2026.
+
 **GO OPERATIVO PARCIAL.** Adquisición de agendas, exploración de enlaces, rotación persistente, memoria cultural y Meta Business Discovery están ejecutándose en el workflow existente de GitHub. La primera consulta oficial exitosa (4 cuentas, 48 documentos) fue ampliada mediante rotación real a 14 cuentas consultadas, 118 documentos nuevos y 64 candidatos culturales adicionales: GitHub run #42324533672, SUCCESS; Neon readback confirmado. La deduplicación SQL preserva actualmente las 100 propuestas oficiales (en estado investigable). La corrida cron del 06/11 ocurrió antes de conectar Meta; la continuidad automática de varios días con Instagram aún no está certificada. No equivale a 100 eventos aprobados.
 
 Acta verificable: [cierre de misión](../docs/RADAR2_FINAL_20261105.md). Evidencia estructurada: [certificación](evidence/final-certification-20261105.json). Los informes anteriores describen cortes históricos; la dependencia operativa de herramientas de Work fue sustituida por Python estándar dentro de GitHub.
