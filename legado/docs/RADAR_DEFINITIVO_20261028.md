@@ -7,7 +7,7 @@
 
 El usuario autorizó reemplazar la tarea ChatGPT por el Radar Definitivo de GitHub Actions. Se comprobó mediante el conector de Automations que `Por Acá — Sistema cultural Chat V1` (ID `6adf39eef92481918c559fdc8838e316`) quedó `is_enabled=false`; el Semáforo financiero no se tocó. `radar-paralelo.yml` es un piloto archivado (ejecución manual solamente); **el único Radar cultural de GitHub programado es `radar-definitivo.yml`.**
 
-**Configuración ya integrada en main:** [workflow](../.github/workflows/radar-definitivo.yml), [motor](../src/radar_definitivo.py), [tests](../tests/test_radar_definitivo.py), [QA](../.github/workflows/radar-definitivo-ci.yml).
+**Configuración ya integrada en main:** [workflow](../workflows/radar-definitivo-20261222.yml), [motor](../src/radar_definitivo.py), [tests](../tests/test_radar_definitivo.py), [QA](../../.github/workflows/pruebas.yml).
 
 **Advertencia indispensable:** el pipeline usa `NEON_RADAR_OPERATIONAL_DATABASE_URL` si el secreto existe en GitHub; mientras falta ese secreto usa expresamente `NEON_EXPLORADOR_DATABASE_URL` y mantiene la **ingesta en la base de laboratorio**. No anunciar que GitHub está escribiendo en `neondb` hasta tener un run con `target=operational_neondb_staging` y lectura independiente en Neon. El modo provisional evita la pérdida completa de adquisición después de la pausa de ChatGPT.
 

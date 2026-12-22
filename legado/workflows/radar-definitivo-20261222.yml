@@ -1,0 +1,306 @@
+name: Por Aca - Radar operativo (Radar 2 diario; legado manual)
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.origin == 'vercel_primary' && format('Radar2 vercel_primary {0}/{1} {2}', inputs.slot_date, inputs.slot_label, inputs.mode) || github.event.head_commit.message || github.event_name }}
+
+# S1-R: ChatGPT ordinary launch; GitHub schedule is backup +90m.
+# El job Radar Definitivo legado se omite en schedule; solo funciona por despacho manual explícito.
+# Push de ops/radar-fallback-trigger.txt conserva modo piloto acotado bajo commit-tag.
+# Cutover validado por workflow_dispatch #62 (2026-11-01): cuenta SQL
+# poraca_radar_limited_prod de alcance restringido; el secreto anterior
+# sigue protegido en GitHub para rollback explícito, nunca fallback silencioso.
+
+## PORACA_CONTINGENCY_HOLD_V1: 15/12/2026; preserve triggers, block both jobs until explicit recovery gate (#16).
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ops/radar-fallback-trigger.txt'
+      - 'ops/e2e-verification-trigger.txt'
+  schedule:
+    # Un unico workflow: slots nominales 05:27/13:27/20:27 ART; backup +90m.
+    - cron: '57 9 * * *'
+    - cron: '57 17 * * *'
+    - cron: '57 0 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "FULL / incremental para Radar, o verify_only sin ingesta ni escrituras"
+        required: true
+        type: choice
+        default: incremental
+        options:
+          - incremental
+          - full
+          - verify_only
+          - radar2_pilot
+      origin:
+        description: "Origen explícito del nuevo programador; vacío para verificación histórica"
+        type: string
+        required: false
+        default: ''
+      slot_date:
+        description: "Fecha civil ART YYYY-MM-DD"
+        type: string
+        required: false
+        default: ''
+      slot_label:
+        description: "Slot 05, 13 o 21"
+        type: string
+        required: false
+        default: ''
+      credential_probe:
+        description: "Manual verify_only: current / limited (secret separado, nunca ingesta)"
+        required: false
+        type: choice
+        default: current
+        options:
+          - current
+          - limited
+
+permissions:
+  contents: read
+
+concurrency:
+  group: poraca-radar-definitivo-isolated
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  definitivo:
+    if: ${{ false && (!((github.event_name == 'schedule') || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'radar2_pilot' || inputs.mode == 'full' || inputs.mode == 'incremental')) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[radar2-pilot]')))) }}
+    name: Radar o certificacion puntual sin ingesta
+    runs-on: ubuntu-latest
+    timeout-minutes: 38
+    steps:
+      - name: Obtener codigo
+        uses: actions/checkout@v4
+        with:
+          # Dos commits permiten identificar el archivo modificado sin adivinar.
+          fetch-depth: 2
+      - name: Resolver alcance e identidad del disparo
+        id: alcance
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          MANUAL_MODE: ${{ inputs.mode }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            if git diff-tree --no-commit-id --name-only -r "$GITHUB_SHA" | grep -qx 'ops/e2e-verification-trigger.txt'; then
+              mode=verify_only
+              echo "Certificacion E2E solicitada: sin ingesta, sin escrituras Neon."
+            else
+              mode="$(sed -n 's/^trigger_mode=//p' ops/radar-fallback-trigger.txt | tail -1)"
+              slot="$(sed -n 's/^trigger_slot=//p' ops/radar-fallback-trigger.txt | tail -1)"
+              day="$(sed -n 's/^trigger_date=//p' ops/radar-fallback-trigger.txt | tail -1)"
+              [[ "$mode" == "full" || "$mode" == "incremental" ]] || { echo "::error::invalid trigger_mode"; exit 1; }
+              [[ "$slot" == "05" || "$slot" == "13" || "$slot" == "21" || "$slot" == "bootstrap" ]] || { echo "::error::invalid trigger_slot"; exit 1; }
+              [[ "$day" =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}$ ]] || { echo "::error::invalid trigger_date"; exit 1; }
+              echo "Disparo GPT: $day $slot / $mode"
+            fi
+          else
+            mode="$MANUAL_MODE"
+            [[ "$mode" == "full" || "$mode" == "incremental" || "$mode" == "verify_only" ]] || exit 1
+            echo "Disparo manual: $mode"
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+      - name: QA local obligatorio
+        id: qa
+        run: |
+          python3 -m compileall -q src
+          python3 -m unittest discover -s tests -v
+      - name: Cliente Neon y navegador para agenda Genda
+        run: |
+          python3 -m pip install --disable-pip-version-check "psycopg[binary]>=3.2,<4"
+          # ubuntu-latest ya incluye Chrome; el adaptador usa channel="chrome".
+          # Si Playwright no instala, Radar conserva extracción HTTP sin bloquearse.
+          if [[ "${{ steps.alcance.outputs.mode }}" != "verify_only" ]]; then
+            python3 -m pip install --disable-pip-version-check "playwright>=1.45,<2" || echo "::warning::Genda sin fallback de navegador"
+          fi
+      - name: Exigir secreto operativo
+        env:
+          NEON_RADAR_OPERATIONAL_DATABASE_URL: ${{ secrets.NEON_RADAR_LIMITED_DATABASE_URL }}
+        run: |
+          if [ -z "$NEON_RADAR_OPERATIONAL_DATABASE_URL" ]; then
+            echo "::error::Falta secreto neondb, prohibido volver al laboratorio."
+            exit 1
+          fi
+      - name: Registrar en Neon operativa
+        id: ingesta
+        if: steps.alcance.outputs.mode != 'verify_only'
+        env:
+          NEON_RADAR_OPERATIONAL_DATABASE_URL: ${{ secrets.NEON_RADAR_LIMITED_DATABASE_URL }}
+          RADAR_REQUIRE_OPERATIONAL: "true"
+          RADAR_SCOPE: ${{ steps.alcance.outputs.mode }}
+        run: python3 src/radar_definitivo.py --mode "$RADAR_SCOPE"
+      - name: Medir renovación por rubro sin admitir eventos
+        id: control
+        if: success() && steps.alcance.outputs.mode != 'verify_only'
+        env:
+          NEON_RADAR_OPERATIONAL_DATABASE_URL: ${{ secrets.NEON_RADAR_LIMITED_DATABASE_URL }}
+        run: python3 src/radar_category_pulse.py
+      - name: Certificar lectura directa Radar→Neon para la API (sin escrituras)
+        id: directa
+        if: always() && steps.qa.outcome == 'success' && (steps.ingesta.outcome == 'success' || steps.alcance.outputs.mode == 'verify_only')
+        env:
+          NEON_RADAR_OPERATIONAL_DATABASE_URL: ${{ secrets.NEON_RADAR_LIMITED_DATABASE_URL }}
+        run: python3 src/radar_direct_feed_verify.py
+      - name: Certificar L4 integridad tras ingesta ordinaria (solo lectura)
+        id: integridad
+        if: always() && steps.qa.outcome == 'success' && steps.alcance.outputs.mode != 'verify_only' && steps.ingesta.outcome == 'success'
+        env:
+          NEON_RADAR_OPERATIONAL_DATABASE_URL: ${{ secrets.NEON_RADAR_LIMITED_DATABASE_URL }}
+        run: python3 src/radar_integrity_verify.py
+      # O3 observes the existing natural FULL only. A stored 'complete'
+      # with failed HTTP checks is not counted as strictly complete.
+      - name: Medir ventana O3 de siete FULL reales posteriores al cutover
+        id: o3
+        if: always() && steps.qa.outcome == 'success' && steps.alcance.outputs.mode == 'full' && steps.ingesta.outcome == 'success'
+        continue-on-error: true
+        env:
+          NEON_RADAR_OPERATIONAL_DATABASE_URL: ${{ secrets.NEON_RADAR_LIMITED_DATABASE_URL }}
+        run: python3 src/radar_o3_full_window.py
+      # F5 is only a shadow test: it virtually removes the dominant root
+      # hostname, reads surviving source proofs, and never declares self-heal.
+      # It does not trigger an extra Radar run or mutate source status.
+      - name: Auditar F5 con cuatro escenas y fuentes independientes
+        id: f5
+        if: always() && steps.qa.outcome == 'success' && steps.alcance.outputs.mode == 'full' && steps.ingesta.outcome == 'success'
+        continue-on-error: true
+        env:
+          NEON_RADAR_OPERATIONAL_DATABASE_URL: ${{ secrets.NEON_RADAR_LIMITED_DATABASE_URL }}
+        run: python3 src/radar_f5_shadow_recovery.py
+      - name: Certificar E2E en modo solo lectura (sin Radar)
+        id: verificar
+        if: success() && steps.alcance.outputs.mode == 'verify_only'
+        env:
+          NEON_RADAR_OPERATIONAL_DATABASE_URL: ${{ secrets.NEON_RADAR_LIMITED_DATABASE_URL }}
+        run: python3 src/radar_integrity_verify.py
+      # Optional verify-only credential probe; all modes (including FULL
+      # and incremental above) already use the LIMITED GitHub secret.
+      # The older secret is retained solely for an explicitly approved rollback.
+      - name: Validar credencial nueva sin cambiar Radar ni publicar
+        id: limited_qa
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'verify_only' && inputs.credential_probe == 'limited' && steps.qa.outcome == 'success' }}
+        env:
+          NEON_RADAR_OPERATIONAL_DATABASE_URL: ${{ secrets.NEON_RADAR_LIMITED_DATABASE_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${NEON_RADAR_OPERATIONAL_DATABASE_URL:-}" ]]; then
+            echo "::error::NEON_RADAR_LIMITED_DATABASE_URL missing. Existing Radar secret unchanged."
+            exit 1
+          fi
+          # Both probes enforce database, branch, scope, canonic DML denial.
+          python3 src/radar_direct_feed_verify.py
+          python3 src/radar_integrity_verify.py
+          python3 src/radar_executive_gates.py
+          echo "LIMITED_CREDENTIAL_VERIFY_ONLY_PASS; no Radar ingestion; no secret cutover."
+
+      - name: Medir puertas ejecutivas en lectura, sin publicar
+        id: ejecutivo
+        if: always() && steps.qa.outcome == 'success' && (steps.ingesta.outcome == 'success' || steps.alcance.outputs.mode == 'verify_only')
+        continue-on-error: true
+        env:
+          NEON_RADAR_OPERATIONAL_DATABASE_URL: ${{ secrets.NEON_RADAR_LIMITED_DATABASE_URL }}
+        run: python3 src/radar_executive_gates.py
+      - name: Acta de cierre de ejecución, incluso ante fallos
+        if: always()
+        shell: bash
+        env:
+          QA_OUTCOME: ${{ steps.qa.outcome }}
+          INGEST_OUTCOME: ${{ steps.ingesta.outcome }}
+          CONTROL_OUTCOME: ${{ steps.control.outcome }}
+          DIRECT_OUTCOME: ${{ steps.directa.outcome }}
+          INTEGRITY_OUTCOME: ${{ steps.integridad.outcome }}
+          O3_OUTCOME: ${{ steps.o3.outcome }}
+          F5_OUTCOME: ${{ steps.f5.outcome }}
+          VERIFY_OUTCOME: ${{ steps.verificar.outcome }}
+          EXEC_OUTCOME: ${{ steps.ejecutivo.outcome }}
+        run: |
+          set -euo pipefail
+          {
+            echo
+            echo "## Acta de cierre Radar (sin inferir contenido editorial)"
+            echo
+            echo "| Puerta | Estado técnico de GitHub |"
+            echo "|---|---|"
+            echo "| Pruebas QA | ${QA_OUTCOME:-unknown} |"
+            echo "| Adquisición / escritura en staging | ${INGEST_OUTCOME:-unknown} |"
+            echo "| Informe fuente, preadmisión y E2E | ${CONTROL_OUTCOME:-unknown} |"
+            echo "| Lectura directa actual Radar → Neon/API (no promoción) | ${DIRECT_OUTCOME:-unknown} |"
+            echo "| Verificación L4 tras ingesta (sin escrituras) | ${INTEGRITY_OUTCOME:-unknown} |"
+            echo "| Ventana O3: 7 FULL naturales post-cutover (lectura) | ${O3_OUTCOME:-unknown} |"
+            echo "| F5: ensayo virtual cuatro escenas, SIN recuperación real | ${F5_OUTCOME:-unknown} |"
+            echo "| Ejecución de tablero ejecutivo (no certificación global) | ${EXEC_OUTCOME:-unknown} |"
+            echo "| Certificación read-only independiente | ${VERIFY_OUTCOME:-unknown} |"
+            echo
+            if [[ "$DIRECT_OUTCOME" == "success" ]]; then
+              echo "**LECTURA DIRECTA RADAR → NEON: PASS**, sin aprobación ni escrituras. Esto no cancela el P0 histórico."
+            elif [[ "$DIRECT_OUTCOME" == "failure" ]]; then
+              echo "**LECTURA DIRECTA RADAR → NEON: FAIL**, revisar entrada nueva separada de deudas anteriores."
+            fi
+            echo
+            if [[ "$VERIFY_OUTCOME" != "skipped" && "$VERIFY_OUTCOME" != "" ]]; then
+              if [[ "$VERIFY_OUTCOME" == "success" ]]; then
+                echo "**INTEGRIDAD DE DATOS CHECK PASS**. HTTP API y web SSO siguen siendo controles distintos."
+              else
+                echo "**P0: CERTIFICACIÓN E2E FALLIDA**. Ninguna ingesta fue ejecutada. Ver error en step verificar."
+              fi
+            elif [[ "$DIRECT_OUTCOME" == "failure" ]]; then
+              echo "**P0: RADAR DIRECTO NO CERTIFICADO**. El canal de descubrimientos debe investigarse separado de la historia canónica."
+            elif [[ "$INTEGRITY_OUTCOME" == "failure" ]]; then
+              echo "**P0: INTEGRIDAD L4 NO CERTIFICADA**. Ingesta de Radar ejecutada, pero contratos persistentes fallaron. La evidencia sigue en staging."
+            elif [[ "$INGEST_OUTCOME" != "success" ]]; then
+              echo "**INGESTA NO CERTIFICADA**: no atribuir a este run resultados previos."
+            elif [[ "$CONTROL_OUTCOME" != "success" ]]; then
+              echo "**CONTROL NO CERTIFICADO**: ingesta y reporte separados; revisar Neon en SELECT."
+            else
+              echo "Se produjeron los controles. Consultar estado Neon: GitHub success no implica agenda publicada."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Unico piloto de Radar 2 sobre el workflow EXISTENTE; sin cron y sin
+  # ejecutar el antiguo Radar Definitivo en el mismo disparo.
+  # El mismo job integra rotación persistente, frontera de enlaces, memoria
+  # cultural y acceso público condicionado; no depende de herramientas de Work.
+  radar2_pilot:
+    if: ${{ false && ((github.event_name == 'schedule') || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'radar2_pilot' || inputs.mode == 'full' || inputs.mode == 'incremental')) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[radar2-pilot]'))) }}
+    name: Radar 2 - FULL e incremental
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Obtener codigo existente
+        uses: actions/checkout@v4
+      - name: Verificar sintaxis local sin dependencias
+        run: |
+          python3 -m py_compile radar2/instagram_official_pilot.py radar2/instagram.py radar2/actions_pilot.py radar2/capabilities.py radar2/rotation.py radar2/collector.py radar2/extract.py radar2/reconcile.py radar2/persist.py
+          python3 -m unittest discover -s tests -p "test_radar2*.py" -v
+      - name: Preflight, fuentes, escritor limitado y readback en Neon
+        env:
+          NEON_RADAR_LIMITED_DATABASE_URL: ${{ secrets.NEON_RADAR_LIMITED_DATABASE_URL }}
+          # Optional, official Meta API; missing values disable the pilot without failing Radar.
+          META_IG_USER_ID: ${{ secrets.META_IG_USER_ID }}
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          META_GRAPH_VERSION: ${{ vars.META_GRAPH_VERSION }}
+          RADAR2_SCHEDULE: ${{ github.event.schedule }}
+          RADAR2_MODE: ${{ inputs.mode }}
+          RADAR2_DISPATCH_ORIGIN: ${{ inputs.origin }}
+          RADAR2_DISPATCH_DATE: ${{ inputs.slot_date }}
+          RADAR2_DISPATCH_LABEL: ${{ inputs.slot_label }}
+          GITHUB_TOKEN: ${{ github.token }}
+          META_APP_ID: ${{ vars.META_APP_ID }}
+          META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
+          META_TOKEN_EXPIRES_AT: ${{ vars.META_TOKEN_EXPIRES_AT }}
+        run: python3 radar2/actions_pilot.py
+
+      - name: Conservar originales ante una interrupcion
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: radar2-acquisition-checkpoints
+          path: .radar2-checkpoints/*.json
+          if-no-files-found: ignore
+          retention-days: 7

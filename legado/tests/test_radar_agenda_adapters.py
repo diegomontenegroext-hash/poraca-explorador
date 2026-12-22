@@ -9,6 +9,7 @@ from urllib.parse import quote
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 import radar_agenda_adapters as ad
 import radar_definitivo as rd
+from reloj_fijo import reloj_fijo
 
 class CulturalAgendaAdapterTests(unittest.TestCase):
     def test_teatro_cerca_card_scope_and_ticket_originals(self):
@@ -886,6 +887,7 @@ Kevin - Liniers: Eternotour
             '<a href="https://www.teatrometrolp.com.ar/entrada/'
             'fake?token=secret">Query insegura</a>')),[])
 
+    @reloj_fijo(2026,10,28,12)
     def test_metro_full_catalogue_link_recovers_two_distinct_primary_sessions(self):
         root="https://www.teatrometrolp.com.ar/entradas/cartelera/"
         html=(
@@ -1148,6 +1150,7 @@ Kevin - Liniers: Eternotour
         self.assertEqual(check["_listings"][0]["event_date"],d.isoformat())
         browser.assert_called_once()
 
+    @reloj_fijo(2026,10,28,12)
     def test_argentino_real_browser_div_headlines_three_schedules(self):
         # Renderer actually has no relevant <p> elements around captions;
         # the weekday/date/hour and exact Fecha del evento remain visible.
@@ -1175,6 +1178,7 @@ Kevin - Liniers: Eternotour
                 self.assertEqual(rows[0]["event_time"],clock)
                 self.assertIn(room,rows[0]["venue"])
 
+    @reloj_fijo(2026,10,28,12)
     def test_argentino_browser_does_not_leak_sidebar_into_title(self):
         d=date(2026,11,1)
         markup=('<div>Inicio</div><div>el teatro Historia Salas TEMPORADA '
@@ -1306,6 +1310,7 @@ Kevin - Liniers: Eternotour
             '<span>Fecha:octubre 31, 2026</span><span>Horario: 22:00</span></li>')
         self.assertEqual(ad.extract_listings(markup,url),[])
 
+    @reloj_fijo(2026,10,28,12)
     def test_fcnym_unlp_official_lecture_from_published_prose(self):
         url=("https://www.fcnym.unlp.edu.ar/novedades/"
              "leccion-magistral-emilio-custodio-sobre-aguas-subterraneas-en-fcnym/")

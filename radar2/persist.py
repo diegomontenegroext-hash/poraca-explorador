@@ -8,6 +8,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import Request,urlopen
 
+from transfer_budget import sumar
+
 def execute(conn,query,params=()):
  host=urlsplit(conn).hostname
  if not host or not host.endswith('.neon.tech'):raise ValueError('Expected Neon endpoint')
@@ -15,7 +17,8 @@ def execute(conn,query,params=()):
  req=Request('https://'+host+'/sql',data=body,headers={'Content-Type':'application/json','Neon-Connection-String':conn,'Neon-Raw-Text-Output':'true','Neon-Array-Mode':'false'})
  for attempt in range(3):
   try:
-   with urlopen(req,timeout=45) as r:return json.load(r)
+   with urlopen(req,timeout=45) as r:raw=r.read()
+   sumar(len(raw));return json.loads(raw)
   except HTTPError as exc:
    if exc.code not in (429,500,502,503,504) or attempt==2:raise
   except (TimeoutError,URLError):

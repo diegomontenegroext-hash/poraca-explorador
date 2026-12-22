@@ -14,6 +14,7 @@ from collector import Collector, sha, utc
 from reconcile import reconcile
 import rotation
 from caption import interpret, VERSION as CAPTION_VERSION
+from transfer_budget import controlar_corrida,controlar_mes,leidos,MB
 from runtime import resolve_mode, credential_health,announce_credential_health
 from fallback_guard import operational_slot,check_slot,run_created_at,claim_metadata,verified_readback,ExpiredBackupSlot,expired_backup_receipt
 from checkpoint import Journal,restore_artifact
@@ -194,6 +195,7 @@ def run_batch(conn,run_id,work,full,access,corrective=False,slot_context=None):
     from account_context import identity_changed
     proof_config=configuration_digest(accounts)
     previous_docs,selected_docs,proof_seeds=load_proven_corpus(conn,execute,requires_interpretation,effective_version,profile_fingerprint,identity_changed,accounts,prior,proof_config)
+    controlar_corrida('tras releer el historial')
     def needs(d):return requires_interpretation(d,accounts,previous_docs.get(d['url']),prior.get(d['url'],[]))
     reprocessed=0
     for d in selected_docs:
@@ -234,6 +236,7 @@ def run_batch(conn,run_id,work,full,access,corrective=False,slot_context=None):
     fresh_proof_urls=[d['url'] for d in result['documents'] if mark_fresh(d,profile_fingerprint,effective_version,accounts)]
     if proof_seeds or fresh_proof_urls:
         result.update(transfer_proof_config=proof_config,transfer_proof_seeds=proof_seeds,transfer_proof_fresh_urls=fresh_proof_urls)
+    controlar_corrida('antes de guardar')
     write=execute(conn,extend_write_sql(SQL) if proof_seeds or fresh_proof_urls else SQL,[json.dumps(result,ensure_ascii=False)])['rows'][0]
     if result.get('source_followups'):
         from primary_followups import stage_followups
@@ -265,7 +268,7 @@ def run_batch(conn,run_id,work,full,access,corrective=False,slot_context=None):
     metrics={k:int(v) for k,v in m.items()}
     attempts=manifest['instagram_attempts']
     ig={'accounts_attempted':len(attempts),'accounts_with_profile_http_request':sum(bool(a.get('profile_http_requested')) for a in attempts),'profiles_accessible':sum(bool(a['profile_accessible']) for a in attempts),'accounts_with_posts':sum(a['posts_recovered']>0 for a in attempts),'posts_recovered':sum(a['posts_recovered'] for a in attempts),'errors_or_restrictions':sum(bool(a.get('error')) for a in attempts),'receipts':attempts,'index_searches':len(manifest['searches']),'search_failures':sum(bool(s.get('error')) for s in manifest['searches']),'search_receipts':manifest['searches']}
-    report={'execution_context':'GitHub Actions','github_event':os.environ.get('GITHUB_EVENT_NAME'),'github_schedule':os.environ.get('RADAR2_SCHEDULE'),'github_run_id':os.environ['GITHUB_RUN_ID'],'commit':os.environ.get('GITHUB_SHA'),'started_at':started_at,'run_id':run_id,'mode':'full' if full else 'incremental','caption_documents_processed':reprocessed,'account_identity_refresh':__import__('account_context').identity_refresh_report(),'journal_recovered_documents':recovered,'credential_health':credential_health(),'scope':'full' if full else 'incremental','neon_readback':read,'discovery_metrics_v1':metrics,'instagram':ig,'instagram_official_pilot':official_pilot,'rotation':rotation_status,'source_discovery':source_report,'open_search':open_search,'cultural_memory':graph_report,'source_admission':admissions,'urgent_source_refresh':urgent_refresh,'primary_source_followup':primary_handoff,'archived_non_cultural_proposals':[r['proposal_id'] for r in archived],'superseded_documents':[r['proposal_id'] for r in superseded],'supplemented_representatives':supplemented,'checks_errors':sum(bool(x.get('error')) for x in c.checks),'proposal_ids':[p['id'] for p in result['proposals']],'publications_approved':0,'recovery_slot':os.environ.get('RADAR2_RECOVERY_SLOT') or None,'dispatch_kind':claim['dispatch_kind'],'slot_nominal_at':claim['slot_nominal_at'],'dispatch_created_at':claim['dispatch_created_at'],'github_run_attempt':claim['github_run_attempt'],'status':'completed'}
+    report={'execution_context':'GitHub Actions','github_event':os.environ.get('GITHUB_EVENT_NAME'),'github_schedule':os.environ.get('RADAR2_SCHEDULE'),'github_run_id':os.environ['GITHUB_RUN_ID'],'commit':os.environ.get('GITHUB_SHA'),'started_at':started_at,'run_id':run_id,'mode':'full' if full else 'incremental','caption_documents_processed':reprocessed,'account_identity_refresh':__import__('account_context').identity_refresh_report(),'journal_recovered_documents':recovered,'credential_health':credential_health(),'scope':'full' if full else 'incremental','neon_readback':read,'discovery_metrics_v1':metrics,'instagram':ig,'instagram_official_pilot':official_pilot,'rotation':rotation_status,'source_discovery':source_report,'open_search':open_search,'cultural_memory':graph_report,'source_admission':admissions,'urgent_source_refresh':urgent_refresh,'primary_source_followup':primary_handoff,'archived_non_cultural_proposals':[r['proposal_id'] for r in archived],'superseded_documents':[r['proposal_id'] for r in superseded],'supplemented_representatives':supplemented,'checks_errors':sum(bool(x.get('error')) for x in c.checks),'proposal_ids':[p['id'] for p in result['proposals']],'publications_approved':0,'transfer_bytes':leidos(),'recovery_slot':os.environ.get('RADAR2_RECOVERY_SLOT') or None,'dispatch_kind':claim['dispatch_kind'],'slot_nominal_at':claim['slot_nominal_at'],'dispatch_created_at':claim['dispatch_created_at'],'github_run_attempt':claim['github_run_attempt'],'status':'completed'}
     saved=execute(conn,"UPDATE radar2.runs SET finished_at=clock_timestamp(),summary=summary || $2::jsonb WHERE run_id=$1 AND summary->>'status'='readback_verified' AND summary->>'recovery_slot'=$3 RETURNING run_id",[run_id,json.dumps(report,ensure_ascii=False),claim['recovery_slot']])['rows']
     if len(saved)!=1:raise RuntimeError('RUN_SUMMARY_NOT_SAVED')
     # Profile snapshots belong to private Neon receipts, not console logs.
@@ -281,6 +284,7 @@ def run_batch(conn,run_id,work,full,access,corrective=False,slot_context=None):
             f.write('Instagram: '+str(ig['accounts_attempted'])+' policy/access attempts, '+str(ig['profiles_accessible'])+' accessible profiles, '+str(ig['posts_recovered'])+' actual posts. Rotation: '+rotation_status['status']+'.\n\n')
             f.write('Instagram Meta oficial (rotacion): '+str(official_pilot.get('status'))+', cuentas seleccionadas '+str(official_pilot.get('rotation_accounts_selected',0))+', consultas '+str(official_pilot.get('queries_sent',0))+', exitosas '+str(official_pilot.get('accounts_successful',0))+', fallidas '+str(official_pilot.get('accounts_failed',0))+', documentos nuevos '+str(official_pilot.get('new_documents',0))+'.\n\n')
             f.write('New source domains observed: '+', '.join(source_report.get('new_domains_observed',[]))+'. Graph: '+json.dumps(graph_report)+'.\n\n')
+            f.write('Leido de Neon: '+format(leidos()/MB,'.1f')+' MB.\n\n')
             f.write('No editorial promotion. API HTTP verification is a separate authenticated check.\n\n')
     return report
 
@@ -314,6 +318,7 @@ def main():
         if slot_check['action']=='BLOCK_UNRESOLVED':
             raise RuntimeError('RADAR2_SLOT_UNRESOLVED_REQUIRES_REVIEW')
         os.environ['RADAR2_RECOVERY_SLOT']=resolved['slot']
+    print(json.dumps({'neon_transfer_month_bytes':controlar_mes(conn,execute)}))
     # Reuse current approved identities on the same limited connection, before
     # acquisition and any replay. No additional Meta calls or scheduler.
     from account_context import configure_live_profiles
@@ -355,7 +360,7 @@ def main():
             current_id=run_id+('-batch'+str(i+1) if i else '')
             try:reports.append(run_batch(conn,current_id,Path(temp),current_mode=='full' and i==0 and not corrective,access,corrective,slot_context=resolved))
             except Exception as exc:
-                execute(conn,"UPDATE radar2.runs SET finished_at=now(),summary=summary || jsonb_build_object('status','failed','error_type',$2::text) WHERE run_id=$1",[current_id,type(exc).__name__])
+                execute(conn,"UPDATE radar2.runs SET finished_at=now(),summary=summary || jsonb_build_object('status','failed','error_type',$2::text,'transfer_bytes',$3::bigint) WHERE run_id=$1",[current_id,type(exc).__name__,leidos()])
                 raise
     for path in (ROOT/'.radar2-checkpoints').glob('*.json'):path.unlink()
     if len(reports)==2 and 'trigger_scope=compound_acceptance' not in trigger:

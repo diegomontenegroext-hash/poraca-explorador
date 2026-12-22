@@ -1,0 +1,32 @@
+name: Pruebas (sin Neon ni recolección)
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths: ['radar2/**', 'tests/**', 'legado/**', 'guardian/**', '.github/workflows/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pruebas-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  parser:
+    name: Pruebas de Radar 2, Guardian y código archivado
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Radar 2
+        run: |
+          python3 -m compileall -q radar2
+          python3 -m unittest discover -s tests
+      - name: Guardian
+        if: ${{ !cancelled() }}
+        run: node --test guardian/tests/*.test.mjs
+      - name: Código archivado
+        if: ${{ !cancelled() }}
+        working-directory: legado
+        run: |
+          python3 -m compileall -q src
+          python3 -m unittest discover -s tests
