@@ -45,7 +45,8 @@ SELECT
 
 
 def baseline(conn):
-    return execute(conn,"SELECT proposal_id,title,to_char(event_date,'YYYY-MM-DD') event_date,event_time,venue,document_url,evidence FROM radar2.proposals ORDER BY first_seen_at,proposal_id LIMIT 10000")['rows']
+    from transfer_proof import compact_baseline
+    return compact_baseline(conn,execute)
 
 
 def certification_batches():
@@ -181,7 +182,6 @@ def run_batch(conn,run_id,work,full,access,corrective=False,slot_context=None):
         archived=execute(conn,"UPDATE radar2.proposals SET review_state='historico',evidence=evidence || jsonb_build_object('state','historico','kind','rejected_document','editorial_exclusion','not a local cultural source','exclusion_run_id',$2::text) WHERE event_date IS NULL AND document_url IN (SELECT jsonb_array_elements_text($1::jsonb)) AND evidence->>'acquisition_method'='autonomous_public_link_frontier' AND review_state<>'historico' RETURNING proposal_id",[json.dumps(rejected),run_id])['rows']
     # Reprocess original captions from Neon, without extra Meta downloads.
     # Both modes reinterpret only new/changed documents or a changed parser version.
-    corpus=execute(conn,"SELECT payload FROM radar2.documents WHERE payload->>'acquisition_method'='official_meta_api' ORDER BY url")['rows']
     accounts=json.loads((ROOT/'radar2/accounts.json').read_text())
     from compound import classify,effective_version,requires_interpretation,VERSION as COMPOUND_VERSION
     from account_context import profile_fingerprint
@@ -189,14 +189,15 @@ def run_batch(conn,run_id,work,full,access,corrective=False,slot_context=None):
     for p in old:
         e=json.loads(p['evidence']) if isinstance(p.get('evidence'),str) else p.get('evidence') or {}
         if not e.get('interpretation_superseded_by'):prior.setdefault(p['document_url'],[]).append(e)
-    previous_docs={}
-    for row in corpus:
-        saved=json.loads(row['payload']) if isinstance(row['payload'],str) else row['payload'];previous_docs[saved['url']]=saved
+    from transfer_compact import admission_baseline
+    from transfer_proof import load_proven_corpus,configuration_digest,mark_fresh,extend_write_sql
+    from account_context import identity_changed
+    proof_config=configuration_digest(accounts)
+    previous_docs,selected_docs,proof_seeds=load_proven_corpus(conn,execute,requires_interpretation,effective_version,profile_fingerprint,identity_changed,accounts,prior,proof_config)
     def needs(d):return requires_interpretation(d,accounts,previous_docs.get(d['url']),prior.get(d['url'],[]))
     reprocessed=0
-    for row in corpus:
-        d=row['payload'];d=json.loads(d) if isinstance(d,str) else d
-        if needs(d):c.docs.setdefault(d['url'],d)
+    for d in selected_docs:
+        c.docs.setdefault(d['url'],d)
     for d in list(c.docs.values()):
         if d.get('acquisition_method')!='official_meta_api':continue
         for key in [k for k,p in c.proposals.items() if p['document_url']==d['url']]:c.proposals.pop(key)
@@ -228,7 +229,12 @@ def run_batch(conn,run_id,work,full,access,corrective=False,slot_context=None):
     # only its same-title undated precursor; preserve the original evidence.
     dated=[p for p in result['proposals'] if p.get('date')]
     superseded=execute(conn,"WITH incoming AS (SELECT x->>'document_url' url,x->>'title' title,x->>'id' id FROM jsonb_array_elements($1::jsonb) x) UPDATE radar2.proposals p SET review_state='historico',evidence=p.evidence || jsonb_build_object('kind','superseded_document','superseded_by',i.id) FROM incoming i WHERE p.document_url=i.url AND p.title=i.title AND p.event_date IS NULL AND p.review_state='investigable' RETURNING p.proposal_id",[json.dumps(dated,ensure_ascii=False)])['rows']
-    write=execute(conn,SQL,[json.dumps(result,ensure_ascii=False)])['rows'][0]
+    # Store derived proof only via the existing atomic write. Do not change
+    # source hashes, timestamps, proposal IDs, receipt counts or cadences.
+    fresh_proof_urls=[d['url'] for d in result['documents'] if mark_fresh(d,profile_fingerprint,effective_version,accounts)]
+    if proof_seeds or fresh_proof_urls:
+        result.update(transfer_proof_config=proof_config,transfer_proof_seeds=proof_seeds,transfer_proof_fresh_urls=fresh_proof_urls)
+    write=execute(conn,extend_write_sql(SQL) if proof_seeds or fresh_proof_urls else SQL,[json.dumps(result,ensure_ascii=False)])['rows'][0]
     if result.get('source_followups'):
         from primary_followups import stage_followups
         primary_handoff['persistedFollowups']=stage_followups(conn,run_id,result['source_followups'])
@@ -254,7 +260,7 @@ def run_batch(conn,run_id,work,full,access,corrective=False,slot_context=None):
             rotation_status.update(status='completion_failed',error=type(e).__name__)
             official_pilot['rotation_state']='ROTATION_FAILED'
             print('::warning title=Instagram rotation::ROTATION_FAILED during finalization')
-    admissions=rotation.admit_discovered(conn,baseline(conn),include_lpa=True) if full else {'status':'full_only_no_extra_acquisition'}
+    admissions=rotation.admit_discovered(conn,admission_baseline(conn,execute),include_lpa=True) if full else {'status':'full_only_no_extra_acquisition'}
     m=execute(conn,NEW_DISCOVERY_METRICS_SQL,[run_id,started_at])['rows'][0]
     metrics={k:int(v) for k,v in m.items()}
     attempts=manifest['instagram_attempts']
