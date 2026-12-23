@@ -1,0 +1,118 @@
+"""La corrida contra la base nueva, sin red ni base de datos."""
+import json
+import os
+import re
+import sys
+import tempfile
+import unittest
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'radar2'))
+import corrida_nueva as cn
+from collector import Collector
+
+DIA = (date.today() + timedelta(days=5)).isoformat()
+META = {'META_IG_USER_ID': '1', 'META_ACCESS_TOKEN': 'x', 'META_GRAPH_VERSION': 'v1'}
+
+
+def posteo(n, texto):
+    return {'id': str(n), 'permalink': f'https://www.instagram.com/p/post{n}/', 'caption': texto, 'timestamp': '2026-12-20T15:00:00+0000', 'media_type': 'IMAGE'}
+
+
+POSTEOS = {
+    'guajira.bar': {'status': 'MEDIA_RETURNED', 'posts': [posteo(1, 'Taller de percusión. Inscripción abierta'), posteo(2, 'Clases de percusión todos los martes'), posteo(3, 'Gracias por venir')]},
+    'cuenta.borrada': {'status': 'OFFICIAL_API_ERROR', 'http_status': 400, 'meta_error_code': 110, 'posts': []},
+    'sin.permiso': {'status': 'OFFICIAL_API_ERROR', 'http_status': 400, 'meta_error_code': 190, 'posts': []},
+}
+
+
+class Falso(Collector):
+    """Recolector real, con una agenda inventada en lugar de la red."""
+    def genda(self, start, days=7):
+        d = {'url': 'https://agenda.example.org/?fecha=' + DIA, 'final_url': 'https://agenda.example.org/', 'source': 'Agenda', 'title': 'Agenda', 'text': 'Empieza en 3 h', 'fetched_at': 'ahora', 'sha256': 'a'}
+        self.docs[d['url']] = d
+        self.add(d, 'Recital de prueba', DIA, '9:00', 'Guajira', 'Música', 'observado_agenda', 'Empieza en 3 h', source_id='1')
+        self.add(d, 'Sin fecha ni cuenta', evidence='taller')
+
+
+class CorridaNueva(unittest.TestCase):
+    def correr(self, hechas=(), cuentas=tuple(POSTEOS)):
+        enviados = []
+
+        def base(conn, sql, params=()):
+            if 'radar_corridas' in sql:
+                return [{'id': i} for i in hechas if i == params[0]]
+            if 'cuentas_por_visitar' in sql:
+                return [{'id': 'instagram:' + c} for c in cuentas]
+            enviados.append(json.loads(params[0]))
+            return [{'r': json.dumps({'documentos': len(enviados[-1]['documentos']), 'hallazgos': len(enviados[-1]['hallazgos'])})}]
+
+        with tempfile.TemporaryDirectory() as t, patch.dict(os.environ, META), patch.object(cn, 'consultar', base), \
+                patch.object(cn, 'announce_credential_health', lambda: {}), \
+                patch('instagram_official_pilot.discover', lambda u, include_profile=True: {'username': u, 'checked_at': '2026-12-23T12:00:00+00:00', **POSTEOS[u]}):
+            return cn.correr('x', 'turno:1', False, t, Falso), enviados
+
+    def test_entrega_hallazgos_en_su_bandeja(self):
+        informe, [lote] = self.correr()
+        self.assertEqual(informe['estado'], 'guardada')
+        por = {h['bandeja']: h for h in lote['hallazgos']}
+        self.assertEqual((por['evento']['titulo'], por['evento']['fecha'], por['evento']['lugar'], por['evento']['datos']['hora'], por['evento']['datos']['categoria']), ('Recital de prueba', DIA, 'Guajira', '09:00', 'musica'))
+        self.assertEqual(por['actividad']['datos'], {'funcion': 'ensena', 'cuenta': 'guajira.bar'})
+        self.assertEqual(len(lote['hallazgos']), 2, 'dos anuncios del mismo taller son un solo hallazgo')
+        self.assertEqual(len(lote['documentos']), 4)
+
+    def test_dos_pasadas_iguales_entregan_lo_mismo(self):
+        self.assertEqual(self.correr()[1], self.correr()[1])
+
+    def test_una_cuenta_rota_no_traba_y_un_permiso_vencido_no_cuenta_como_visita(self):
+        [lote] = self.correr()[1]
+        self.assertEqual([c['id'] for c in lote['cuentas']], ['instagram:guajira.bar', 'instagram:cuenta.borrada'])
+
+    def test_un_turno_hecho_no_se_repite(self):
+        informe, enviados = self.correr(hechas=['turno:1'])
+        self.assertEqual((informe['estado'], enviados), ('ya_hecha', []))
+
+    def test_lotes_chicos_y_visitas_al_final(self):
+        docs = {f'https://e.org/{i}': {'text': 'x' * 8000} for i in range(400)}
+        partes = cn.lotes('turno:1', docs, [{'id': 'h', 'documento': 'https://e.org/0'}], [{'id': 'instagram:a'}])
+        self.assertGreater(len(partes), 1)
+        self.assertEqual(sum(len(p['documentos']) for p in partes), 400)
+        self.assertEqual([p['id'] for p in partes][-1], 'turno:1')
+        self.assertEqual([('cuentas' in p) for p in partes], [False] * (len(partes) - 1) + [True])
+        self.assertEqual(len(partes[0]['hallazgos']), 1)
+
+    def test_no_corre_en_otra_base_ni_con_permiso_de_aprobar(self):
+        bien = {'usuario': cn.USUARIO, 'proyecto': cn.PROYECTO, 'registra': 't', 'decide': 'f'}
+        for cambio in ({}, {'proyecto': 'otra'}, {'usuario': 'dueño'}, {'decide': 't'}, {'registra': 'f'}):
+            with patch.object(cn, 'consultar', lambda *a: [{**bien, **cambio}]):
+                if cambio:
+                    self.assertRaises(RuntimeError, cn.comprobar_base, 'x')
+                else:
+                    cn.comprobar_base('x')
+
+    def test_turno_y_reintento_comparten_nombre(self):
+        def a(cron, momento):
+            return cn.turno('schedule', cron, ahora=datetime.fromisoformat(momento))
+        self.assertEqual(a('27 8 * * *', '2027-01-04T08:31+00:00'), ('2027-01-04 05:27', True))
+        self.assertEqual(a('57 9 * * *', '2027-01-04T10:20+00:00'), ('2027-01-04 05:27', True))
+        self.assertEqual(a('27 23 * * *', '2027-01-04T23:40+00:00'), ('2027-01-04 20:27', False))
+        self.assertEqual(a('57 0 * * *', '2027-01-05T00:58+00:00'), ('2027-01-04 20:27', False))
+        self.assertEqual(a('57 0 * * *', '2027-01-05T04:10+00:00'), ('2027-01-04 20:27', False), 'demorado tras la medianoche')
+        self.assertEqual(cn.turno('workflow_dispatch', modo='corta', numero='9'), ('manual:9', False))
+        for mal in (('push',), ('schedule', '0 0 * * *'), ('workflow_dispatch', '', 'full', '9')):
+            self.assertRaises(RuntimeError, cn.turno, *mal)
+
+    def test_los_horarios_del_workflow_son_los_del_codigo_y_estan_en_pausa(self):
+        texto = (cn.ROOT / '.github/workflows/radar.yml').read_text()
+        self.assertEqual(set(re.findall(r"cron: '([^']+)'", texto)), set(cn.TURNOS))
+        self.assertIn("vars.RADAR_ACTIVO == 'si'", texto)
+
+    def test_direccion_de_la_base(self):
+        with patch.object(cn.persist, 'execute', lambda conn, sql, params, url: {'rows': url}):
+            self.assertEqual(cn.consultar('postgresql://u:p@ep-algo.c-11.us-east-2.aws.neon.tech/poraca', ''), 'https://api.c-11.us-east-2.aws.neon.tech/sql')
+
+
+if __name__ == '__main__':
+    unittest.main()

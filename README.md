@@ -22,6 +22,16 @@ Junta anuncios culturales de La Plata (agendas, webs e Instagram por la vía ofi
 
 El archivo `radar-definitivo.yml` conserva ese nombre porque el cron de Vercel lo llama por su identificador.
 
+## Base nueva
+
+`radar2/corrida_nueva.py`, con el trabajo `radar.yml`, reemplaza a la corrida anterior. Usa el mismo recolector y guarda en la base propia de Por Acá, definida en el repositorio privado `poraca-lp`. Le pregunta a la base qué cuentas toca visitar, entrega lo encontrado y no relee el historial. No puede aprobar nada.
+
+- **Horarios (Argentina):** 05:27 lee todas las agendas; 13:27 y 20:27, sólo la del día. Todas visitan hasta 20 cuentas de Instagram. Cada turno tiene un reintento 90 minutos después, que no hace nada si el primero se guardó.
+- **Pausa:** los horarios no corren mientras la variable de GitHub `RADAR_ACTIVO` no valga `si`. Necesita la autorización de Diego y el secreto `RADAR_BASE_URL`.
+- **Corrida a mano:** desde Actions, "Radar (base nueva)", modo `completa` o `corta`.
+
+Ya no depende del cron de Vercel: ese sigue llamando al trabajo anterior, que está en pausa.
+
 ## Topes de lectura de la base
 
 En diciembre de 2026 se agotó la cuota mensual de Neon (5 GB). `radar2/transfer_budget.py` cuenta lo leído y corta:

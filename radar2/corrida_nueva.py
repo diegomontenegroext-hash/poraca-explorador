@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Corrida del Radar contra la base nueva de Por Acá.
+
+Usa el mismo recolector y los mismos intérpretes que actions_pilot.py. Cambia dónde
+guarda: pide a la base qué cuentas toca visitar y entrega lo encontrado con
+poraca.registrar, que no vuelve a escribir lo que no cambió. No lee el historial,
+no aprueba nada y no puede tocar eventos.
+"""
+import json
+import os
+import re
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
+from pathlib import Path
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+import persist
+from capabilities import norm
+from caption import interpret
+from collector import Collector, sha
+from instagram_official_pilot import acquire
+from reconcile import reconcile
+from runtime import announce_credential_health
+from transfer_budget import controlar_corrida, leidos
+
+ZONA = ZoneInfo('America/Argentina/Buenos_Aires')
+ROOT = Path(__file__).resolve().parent.parent
+PROYECTO = 'little-cake-54485272'
+USUARIO = 'poraca_radar_escritura'
+CUENTAS_POR_CORRIDA = 20
+# Cron de GitHub (UTC): hora del turno en Argentina y si lee todas las agendas. El segundo de cada par es el reintento.
+TURNOS = {'27 8 * * *': ('05:27', True), '57 9 * * *': ('05:27', True),
+          '27 16 * * *': ('13:27', False), '57 17 * * *': ('13:27', False),
+          '27 23 * * *': ('20:27', False), '57 0 * * *': ('20:27', False)}
+LOTE_MAXIMO = 1_500_000
+CATEGORIAS = {'arte': 'artes', 'vino': 'vinos'}  # la web usa estos nombres; el resto coincide sin tildes
+ENSENA = re.compile(r'\b(?:taller(?:es)?|clases?|cursos?|seminarios?|workshop|masterclass|inscripcion(?:es)?)\b')
+REUNE = re.compile(r'\b(?:club de lectura|grupo de lectura|ronda de|milonga|pena folklorica|encuentro semanal)\b')
+# Un error de estos vale para todas las cuentas: no se da por visitada ninguna que falló así.
+ERRORES_GENERALES = {4, 10, 17, 32, 102, 190, 200}
+
+
+def consultar(conn, sql, params=()):
+    """La dirección HTTP de la base es la del servidor con "api" en lugar del nombre del punto de acceso."""
+    host = urlsplit(conn).hostname or ''
+    return persist.execute(conn, sql, params, url='https://api.' + host.split('.', 1)[-1] + '/sql')['rows']
+
+
+def comprobar_base(conn):
+    fila = consultar(conn, "SELECT current_user AS usuario,current_setting('neon.project_id',true) AS proyecto,"
+                           "has_function_privilege('poraca.registrar(jsonb)','EXECUTE') AS registra,"
+                           "has_function_privilege('poraca.decidir(text,text,text,text,jsonb)','EXECUTE') AS decide")[0]
+    if (fila['usuario'], fila['proyecto']) != (USUARIO, PROYECTO) or fila['registra'] not in ('t', True) or fila['decide'] not in ('f', False):
+        raise RuntimeError('BASE_O_PERMISO_EQUIVOCADO')
+
+
+def juntar(c, completa, cuentas):
+    """Agendas y webs primero; después, las cuentas de Instagram que tocan."""
+    hoy = datetime.now(ZONA).date()
+
+    def intentar(fase, tarea):
+        try:
+            return tarea()
+        except Exception as exc:
+            c.checks.append({'phase': fase, 'error': type(exc).__name__})
+
+    intentar('genda', lambda: c.genda(hoy, days=7 if completa else 1))
+    if completa:
+        fuentes = [c.teatrocerca, c.media_sources, c.alternativa, c.cultural_channels, c.genda_theatre]
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            list(ex.map(lambda f: intentar(f.__name__, f), fuentes))
+    if not cuentas or announce_credential_health().get('credential_usable') is False:
+        return {'status': 'SIN_CUENTAS_O_SIN_PERMISO', 'results': []}
+    instagram = acquire(c, set(), cuentas, include_controls=False)
+    conocidos = json.loads((ROOT / 'radar2/accounts.json').read_text())
+    for d in list(c.docs.values()):
+        if d.get('acquisition_method') != 'official_meta_api':
+            continue
+        for key in [k for k, p in c.proposals.items() if p['document_url'] == d['url']]:
+            c.proposals.pop(key)
+        intentar('interpretar', lambda: interpret(c, d, conocidos))
+    return instagram
+
+
+def visitadas(instagram):
+    """Las cuentas respondidas, y las que fallaron por un motivo propio, para que no traben la cola."""
+    salida = []
+    for r in instagram.get('results', []):
+        respondio = r.get('status') in ('MEDIA_RETURNED', 'NO_MEDIA_RETURNED')
+        propio = r.get('http_status') == 400 and r.get('meta_error_code') not in ERRORES_GENERALES
+        if respondio or propio:
+            salida.append({'id': 'instagram:' + r['username'], 'ultimo_posteo': r.get('latest_publication_at') or None})
+    return salida
+
+
+def hallazgos(propuestas, documentos):
+    """Sólo datos que definen el hallazgo. Fechas de lectura, versiones y textos quedan afuera:
+    si entraran, cada pasada parecería un cambio y volvería a la cola algo ya decidido."""
+    salida = {}
+    for p in sorted(propuestas, key=lambda p: p['id']):
+        d = documentos.get(p['document_url'])
+        titulo = (p.get('title') or '').strip()
+        if not d or not titulo or p.get('duplicate_of'):
+            continue
+        cuenta = d.get('profile_username')
+        if p.get('date') and p.get('kind') not in ('historical', 'retrospective'):
+            categoria = norm(p.get('category'))
+            datos = {'hora': p['time'].zfill(5) if p.get('time') else None, 'categoria': CATEGORIAS.get(categoria, categoria) or None, 'fuente': p.get('source'), 'cuenta': cuenta,
+                     'cancelado': True if p.get('event_status') == 'cancelled' else None}
+            h = {'id': p['id'], 'bandeja': 'evento', 'titulo': titulo[:220], 'fecha': p['date'],
+                 'lugar': (p.get('venue') or '')[:220] or None}
+        elif p.get('kind') == 'place_recommendation':
+            datos = {'recomienda': cuenta}
+            h = {'id': sha('lugar|' + norm(titulo)), 'bandeja': 'lugar', 'titulo': titulo[:220], 'lugar': titulo[:220]}
+        elif cuenta and p.get('kind') == 'document':
+            # Un taller se anuncia en muchas publicaciones: queda un solo hallazgo por cuenta y función.
+            texto = norm(d.get('text'))
+            funcion = 'ensena' if p.get('content_type') == 'regular_class' or ENSENA.search(texto) else 'reune' if REUNE.search(texto) else None
+            if not funcion:
+                continue
+            datos = {'funcion': funcion, 'cuenta': cuenta}
+            h = {'id': sha('actividad|' + cuenta + '|' + funcion), 'bandeja': 'actividad',
+                 'titulo': 'Clases y talleres' if funcion == 'ensena' else 'Grupos y encuentros'}
+        else:
+            continue
+        h.update(documento=p['document_url'], datos={k: v for k, v in datos.items() if v is not None})
+        salida.setdefault(h['id'], h)
+    return list(salida.values())
+
+
+def lotes(corrida, documentos, encontrados, cuentas):
+    """Cada hallazgo viaja con su documento. Las visitas van en el último lote: si algo falla antes, se repiten."""
+    por_url = {}
+    for h in encontrados:
+        por_url.setdefault(h['documento'], []).append(h)
+    grupos, actual, peso = [], {'documentos': [], 'hallazgos': []}, 0
+    for url, d in documentos.items():
+        cuenta = d.get('profile_username')
+        doc = {'url': url, 'cuenta': 'instagram:' + cuenta if cuenta else None, 'publicado_el': d.get('published_at'), 'texto': (d.get('text') or '')[:8000]}
+        tamano = len(json.dumps([doc, por_url.get(url, [])], ensure_ascii=False).encode())
+        if actual['documentos'] and peso + tamano > LOTE_MAXIMO:
+            grupos.append(actual)
+            actual, peso = {'documentos': [], 'hallazgos': []}, 0
+        actual['documentos'].append(doc)
+        actual['hallazgos'] += por_url.get(url, [])
+        peso += tamano
+    grupos.append(actual)
+    grupos[-1]['cuentas'] = cuentas
+    for i, g in enumerate(grupos):
+        g['id'] = corrida if i == len(grupos) - 1 else f'{corrida}:{i + 1}'
+    return grupos
+
+
+def correr(conn, corrida, completa, carpeta, recolector=Collector):
+    if consultar(conn, 'SELECT id FROM poraca.radar_corridas WHERE id=$1', [corrida]):
+        return {'corrida': corrida, 'estado': 'ya_hecha'}
+    pendientes = consultar(conn, "SELECT id FROM poraca.cuentas_por_visitar WHERE id LIKE 'instagram:%' LIMIT " + str(CUENTAS_POR_CORRIDA))
+    c = recolector(carpeta)
+    instagram = juntar(c, completa, [f['id'].split(':', 1)[1] for f in pendientes])
+    if not c.docs:
+        raise RuntimeError('NO_SE_LEYO_NINGUNA_FUENTE')
+    resultado = reconcile({'documents': list(c.docs.values()), 'proposals': list(c.proposals.values())}, [])
+    encontrados = hallazgos(resultado['proposals'], c.docs)
+    controlar_corrida('antes de guardar')
+    escritos = {'documentos': 0, 'hallazgos': 0}
+    for lote in lotes(corrida, c.docs, encontrados, visitadas(instagram)):
+        r = consultar(conn, 'SELECT poraca.registrar($1::jsonb) AS r', [json.dumps(lote, ensure_ascii=False)])[0]['r']
+        r = json.loads(r) if isinstance(r, str) else r
+        for k in escritos:
+            escritos[k] += r.get(k, 0)
+    return {'corrida': corrida, 'estado': 'guardada', 'documentos': len(c.docs), 'hallazgos': len(encontrados), 'escritos': escritos,
+            'instagram': {k: instagram.get(k) for k in ('status', 'queries_sent', 'accounts_successful', 'accounts_failed')},
+            'fuentes_con_error': sum(bool(x.get('error')) for x in c.checks), 'leido_de_la_base_kb': round(leidos() / 1024, 1)}
+
+
+def turno(evento, cron='', modo='', numero='', ahora=None):
+    """El turno y su reintento comparten nombre: si el primero se guardó, el segundo no hace nada."""
+    if evento == 'workflow_dispatch':
+        if modo not in ('completa', 'corta') or not numero.isdigit():
+            raise RuntimeError('MODO_DESCONOCIDO')
+        return 'manual:' + numero, modo == 'completa'
+    if evento != 'schedule' or cron not in TURNOS:
+        raise RuntimeError('HORARIO_DESCONOCIDO')
+    hora, completa = TURNOS[cron]
+    ahora = (ahora or datetime.now(ZONA)).astimezone(ZONA)
+    # GitHub puede demorar un cron más allá de la medianoche: sigue siendo el turno del día anterior.
+    dia = ahora.date() if ahora.strftime('%H:%M') >= hora else ahora.date() - timedelta(days=1)
+    return f'{dia.isoformat()} {hora}', completa
+
+
+def main():
+    conn = os.environ.get('RADAR_BASE_URL', '')
+    if not (urlsplit(conn).hostname or '').endswith('.neon.tech'):
+        raise RuntimeError('FALTA_RADAR_BASE_URL')
+    corrida, completa = turno(os.environ.get('GITHUB_EVENT_NAME'), os.environ.get('RADAR_CRON', ''), os.environ.get('RADAR_MODO', ''), os.environ.get('GITHUB_RUN_ID', ''))
+    comprobar_base(conn)
+    with tempfile.TemporaryDirectory(prefix='radar-') as carpeta:
+        informe = correr(conn, corrida, completa, Path(carpeta))
+    print(json.dumps(informe, ensure_ascii=False))
+    if os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
+            f.write('## Radar, base nueva\n\n```json\n' + json.dumps(informe, ensure_ascii=False, indent=1) + '\n```\n')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as exc:
+        print('RADAR_DETENIDO: ' + type(exc).__name__ + ' ' + (str(exc) if isinstance(exc, RuntimeError) else ''), file=sys.stderr)
+        sys.exit(1)
