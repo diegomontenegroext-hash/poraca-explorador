@@ -135,19 +135,30 @@ class CorridaNueva(unittest.TestCase):
     def test_turno_y_reintento_comparten_nombre(self):
         def a(cron, momento):
             return cn.turno('schedule', cron, ahora=datetime.fromisoformat(momento))
-        self.assertEqual(a('27 8 * * *', '2027-01-04T08:31+00:00'), ('2027-01-04 05:27', True))
         self.assertEqual(a('57 9 * * *', '2027-01-04T10:20+00:00'), ('2027-01-04 05:27', True))
-        self.assertEqual(a('27 23 * * *', '2027-01-04T23:40+00:00'), ('2027-01-04 20:27', False))
         self.assertEqual(a('57 0 * * *', '2027-01-05T00:58+00:00'), ('2027-01-04 20:27', False))
         self.assertEqual(a('57 0 * * *', '2027-01-05T04:10+00:00'), ('2027-01-04 20:27', False), 'demorado tras la medianoche')
-        self.assertEqual(cn.turno('workflow_dispatch', modo='corta', numero='9'), ('manual:9', False))
-        for mal in (('push',), ('schedule', '0 0 * * *'), ('workflow_dispatch', '', 'full', '9')):
+        self.assertEqual(cn.turno('workflow_dispatch', modo='incremental', numero='9'), ('manual:9', False))
+        for mal in (('push',), ('schedule', '0 0 * * *'), ('workflow_dispatch', '', 'completa', '9')):
             self.assertRaises(RuntimeError, cn.turno, *mal)
 
+    def test_vercel_y_el_respaldo_comparten_turno(self):
+        def v(dia, etiqueta, modo, momento, origen='vercel_primary'):
+            return cn.turno('workflow_dispatch', modo=modo, numero='9', ahora=datetime.fromisoformat(momento), origen=origen, dia=dia, etiqueta=etiqueta)
+        def g(cron, momento):
+            return cn.turno('schedule', cron, ahora=datetime.fromisoformat(momento))
+        self.assertEqual(v('2027-01-04', '05', 'full', '2027-01-04T08:33+00:00'), g('57 9 * * *', '2027-01-04T16:59+00:00'))
+        self.assertEqual(v('2027-01-04', '13', 'incremental', '2027-01-04T16:28+00:00'), g('57 17 * * *', '2027-01-04T22:30+00:00'))
+        self.assertEqual(v('2027-01-04', '21', 'incremental', '2027-01-04T23:34+00:00'), g('57 0 * * *', '2027-01-05T06:38+00:00'))
+        for mal in (('2027-01-04', '05', 'incremental', '2027-01-04T08:33+00:00'), ('2027-01-03', '05', 'full', '2027-01-04T08:33+00:00'),
+                    ('2027-01-04', '05', 'full', '2027-01-04T08:33+00:00', '')):
+            self.assertRaisesRegex(RuntimeError, 'VERCEL', v, *mal)
+
     def test_los_horarios_del_workflow_son_los_del_codigo_y_estan_en_pausa(self):
-        texto = (cn.ROOT / '.github/workflows/radar.yml').read_text()
+        texto = (cn.ROOT / '.github/workflows/radar-definitivo.yml').read_text()
         self.assertEqual(set(re.findall(r"cron: '([^']+)'", texto)), set(cn.TURNOS))
-        self.assertIn("vars.RADAR_ACTIVO == 'si'", texto)
+        self.assertIn("if: ${{ vars.RADAR_ACTIVO == 'si' || (github.event_name == 'workflow_dispatch' && inputs.origin == '') }}", texto)
+        self.assertIn('options: [incremental, full]', texto)
 
     def test_direccion_de_la_base(self):
         with patch.object(cn.persist, 'execute', lambda conn, sql, params, url: {'rows': url}):
