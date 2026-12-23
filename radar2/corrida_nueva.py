@@ -24,6 +24,7 @@ from collector import Collector, sha
 from instagram_official_pilot import acquire
 from reconcile import reconcile
 from runtime import announce_credential_health
+from scheduled_dispatch import resolve_vercel_slot
 from transfer_budget import controlar_corrida, leidos
 
 ZONA = ZoneInfo('America/Argentina/Buenos_Aires')
@@ -31,10 +32,10 @@ ROOT = Path(__file__).resolve().parent.parent
 PROYECTO = 'little-cake-54485272'
 USUARIO = 'poraca_radar_escritura'
 CUENTAS_POR_CORRIDA = 20
-# Cron de GitHub (UTC): hora del turno en Argentina y si lee todas las agendas. El segundo de cada par es el reintento.
-TURNOS = {'27 8 * * *': ('05:27', True), '57 9 * * *': ('05:27', True),
-          '27 16 * * *': ('13:27', False), '57 17 * * *': ('13:27', False),
-          '27 23 * * *': ('20:27', False), '57 0 * * *': ('20:27', False)}
+# Turnos que pide Vercel: modo y hora argentina, siempre en el minuto 27.
+TURNOS_VERCEL = {'05': ('full', 5), '13': ('incremental', 13), '21': ('incremental', 20)}
+# Respaldo, por cron de GitHub (UTC): hora del turno en Argentina y si lee todas las agendas.
+TURNOS = {'57 9 * * *': ('05:27', True), '57 17 * * *': ('13:27', False), '57 0 * * *': ('20:27', False)}
 LOTE_MAXIMO = 1_500_000
 CATEGORIAS = {'arte': 'artes', 'vino': 'vinos'}  # la web usa estos nombres; el resto coincide sin tildes
 ENSENA = re.compile(r'\b(?:taller(?:es)?|clases?|cursos?|seminarios?|workshop|masterclass|inscripcion(?:es)?)\b')
@@ -222,16 +223,20 @@ def correr(conn, corrida, completa, carpeta, recolector=Collector):
             'sin_leer': errores(c, instagram), 'leido_de_la_base_kb': round(leidos() / 1024, 1)}
 
 
-def turno(evento, cron='', modo='', numero='', ahora=None):
-    """El turno y su reintento comparten nombre: si el primero se guardó, el segundo no hace nada."""
+def turno(evento, cron='', modo='', numero='', ahora=None, origen='', dia='', etiqueta=''):
+    """El turno de Vercel y su respaldo de GitHub comparten nombre: si uno se guardó, el otro no hace nada."""
+    ahora = (ahora or datetime.now(ZONA)).astimezone(ZONA)
+    if evento == 'workflow_dispatch' and (origen or dia or etiqueta):
+        pedido = {'origin': origen, 'slot_date': dia, 'slot_label': etiqueta, 'mode': modo}
+        slot = resolve_vercel_slot(pedido, TURNOS_VERCEL, ZONA, ahora, ahora)
+        return datetime.fromisoformat(slot['nominal_at']).strftime('%Y-%m-%d %H:%M'), modo == 'full'
     if evento == 'workflow_dispatch':
-        if modo not in ('completa', 'corta') or not numero.isdigit():
+        if modo not in ('full', 'incremental') or not numero.isdigit():
             raise RuntimeError('MODO_DESCONOCIDO')
-        return 'manual:' + numero, modo == 'completa'
+        return 'manual:' + numero, modo == 'full'
     if evento != 'schedule' or cron not in TURNOS:
         raise RuntimeError('HORARIO_DESCONOCIDO')
     hora, completa = TURNOS[cron]
-    ahora = (ahora or datetime.now(ZONA)).astimezone(ZONA)
     # GitHub puede demorar un cron más allá de la medianoche: sigue siendo el turno del día anterior.
     dia = ahora.date() if ahora.strftime('%H:%M') >= hora else ahora.date() - timedelta(days=1)
     return f'{dia.isoformat()} {hora}', completa
@@ -241,7 +246,8 @@ def main():
     conn = os.environ.get('RADAR_BASE_URL', '')
     if not (urlsplit(conn).hostname or '').endswith('.neon.tech'):
         raise RuntimeError('FALTA_RADAR_BASE_URL')
-    corrida, completa = turno(os.environ.get('GITHUB_EVENT_NAME'), os.environ.get('RADAR_CRON', ''), os.environ.get('RADAR_MODO', ''), os.environ.get('GITHUB_RUN_ID', ''))
+    corrida, completa = turno(os.environ.get('GITHUB_EVENT_NAME'), os.environ.get('RADAR_CRON', ''), os.environ.get('RADAR_MODO', ''), os.environ.get('GITHUB_RUN_ID', ''),
+                              origen=os.environ.get('RADAR_ORIGEN', ''), dia=os.environ.get('RADAR_DIA', ''), etiqueta=os.environ.get('RADAR_TURNO', ''))
     comprobar_base(conn)
     with tempfile.TemporaryDirectory(prefix='radar-') as carpeta:
         informe = correr(conn, corrida, completa, Path(carpeta))

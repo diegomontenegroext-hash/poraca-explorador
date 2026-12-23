@@ -1,99 +1,57 @@
-name: Por Aca - Radar 2 (en pausa)
-run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.origin == 'vercel_primary' && format('Radar2 vercel_primary {0}/{1} {2}', inputs.slot_date, inputs.slot_label, inputs.mode) || github.event.head_commit.message || github.event_name }}
-
-# Radar 2, único recolector en uso. El programador principal es un cron de Vercel
-# (workflow_dispatch); los cron de abajo son el respaldo, 90 minutos después.
-# El trabajo anterior está archivado en legado/workflows/radar-definitivo-20261222.yml.
-## PORACA_CONTINGENCY_HOLD_V1: 15/12/2026; preserve triggers, block the job until explicit recovery gate (#16).
+name: Radar
+run-name: Radar ${{ github.event_name == 'schedule' && 'de respaldo' || inputs.origin == 'vercel_primary' && format('{0} turno {1}', inputs.slot_date, inputs.slot_label) || format('a mano, {0}', inputs.mode) }}
+# Este archivo conserva su nombre porque el programador de Vercel lo llama por su identificador, con las
+# cuatro entradas de abajo, a las 05:27, 13:27 y 20:27 de Argentina. GitHub lanza sus horarios con horas de
+# demora: quedan sólo como respaldo y no hacen nada si el turno ya se guardó.
+# Nada automático corre si la variable RADAR_ACTIVO no vale "si". Requiere autorización de Diego.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'ops/radar-fallback-trigger.txt'
   schedule:
-    # Un unico workflow: slots nominales 05:27/13:27/20:27 ART; backup +90m.
     - cron: '57 9 * * *'
     - cron: '57 17 * * *'
     - cron: '57 0 * * *'
   workflow_dispatch:
     inputs:
       mode:
-        description: "Corrida completa o incremental"
+        description: 'full: todas las agendas. incremental: sólo la de hoy'
         required: true
         type: choice
         default: incremental
-        options:
-          - incremental
-          - full
-          - radar2_pilot
+        options: [incremental, full]
       origin:
-        description: "Origen explícito del nuevo programador; vacío si es manual"
+        description: 'Lo completa Vercel. A mano, dejar vacío'
         type: string
-        required: false
         default: ''
       slot_date:
-        description: "Fecha civil ART YYYY-MM-DD"
+        description: 'Lo completa Vercel. A mano, dejar vacío'
         type: string
-        required: false
         default: ''
       slot_label:
-        description: "Slot 05, 13 o 21"
+        description: 'Lo completa Vercel. A mano, dejar vacío'
         type: string
-        required: false
         default: ''
-
 permissions:
   contents: read
-
 concurrency:
-  group: poraca-radar-definitivo-isolated
-  queue: max
+  group: radar-base-nueva
   cancel-in-progress: false
-
 jobs:
-  # El mismo job integra rotación persistente, frontera de enlaces, memoria
-  # cultural y acceso público condicionado; no depende de herramientas de Work.
-  radar2_pilot:
-    if: ${{ false && ((github.event_name == 'schedule') || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'radar2_pilot' || inputs.mode == 'full' || inputs.mode == 'incremental')) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[radar2-pilot]'))) }}
-    name: Radar 2 - FULL e incremental
+  radar:
+    if: ${{ vars.RADAR_ACTIVO == 'si' || (github.event_name == 'workflow_dispatch' && inputs.origin == '') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 35
-    permissions:
-      contents: read
-      actions: read
+    timeout-minutes: 30
     steps:
-      - name: Obtener codigo existente
-        uses: actions/checkout@v4
-      - name: Verificar sintaxis local sin dependencias
-        run: |
-          python3 -m compileall -q radar2
-          python3 -m unittest discover -s tests -p "test_radar2*.py" -v
-      - name: Preflight, fuentes, escritor limitado y readback en Neon
+      - uses: actions/checkout@v4
+      - name: Juntar y guardar propuestas
         env:
-          NEON_RADAR_LIMITED_DATABASE_URL: ${{ secrets.NEON_RADAR_LIMITED_DATABASE_URL }}
-          # Optional, official Meta API; missing values disable the pilot without failing Radar.
+          RADAR_BASE_URL: ${{ secrets.RADAR_BASE_URL }}
+          RADAR_CRON: ${{ github.event.schedule }}
+          RADAR_MODO: ${{ inputs.mode }}
+          RADAR_ORIGEN: ${{ inputs.origin }}
+          RADAR_DIA: ${{ inputs.slot_date }}
+          RADAR_TURNO: ${{ inputs.slot_label }}
           META_IG_USER_ID: ${{ secrets.META_IG_USER_ID }}
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
           META_GRAPH_VERSION: ${{ vars.META_GRAPH_VERSION }}
-          RADAR2_SCHEDULE: ${{ github.event.schedule }}
-          RADAR2_MODE: ${{ inputs.mode }}
-          RADAR2_DISPATCH_ORIGIN: ${{ inputs.origin }}
-          RADAR2_DISPATCH_DATE: ${{ inputs.slot_date }}
-          RADAR2_DISPATCH_LABEL: ${{ inputs.slot_label }}
-          GITHUB_TOKEN: ${{ github.token }}
           META_APP_ID: ${{ vars.META_APP_ID }}
           META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
-          META_TOKEN_EXPIRES_AT: ${{ vars.META_TOKEN_EXPIRES_AT }}
-          # Vacías usan los topes de radar2/transfer_budget.py.
-          RADAR2_LIMITE_CORRIDA_MB: ${{ vars.RADAR2_LIMITE_CORRIDA_MB }}
-          RADAR2_LIMITE_MES_MB: ${{ vars.RADAR2_LIMITE_MES_MB }}
-        run: python3 radar2/actions_pilot.py
-
-      - name: Conservar originales ante una interrupcion
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: radar2-acquisition-checkpoints
-          path: .radar2-checkpoints/*.json
-          if-no-files-found: ignore
-          retention-days: 7
+        run: python3 radar2/corrida_nueva.py

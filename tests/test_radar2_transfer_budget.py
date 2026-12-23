@@ -37,7 +37,7 @@ class TransferBudgetTests(unittest.TestCase):
     def test_workflow_runs_only_radar2(self):
         text=(ROOT/'.github/workflows/radar-definitivo.yml').read_text()
         self.assertEqual(text.count('runs-on:'),1)
-        self.assertIn('python3 radar2/actions_pilot.py',text)
+        self.assertIn('python3 radar2/corrida_nueva.py',text)
         self.assertNotIn('src/',text)
 
 if __name__=='__main__':unittest.main()

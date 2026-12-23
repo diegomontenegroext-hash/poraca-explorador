@@ -1,0 +1,99 @@
+name: Por Aca - Radar 2 (en pausa)
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.origin == 'vercel_primary' && format('Radar2 vercel_primary {0}/{1} {2}', inputs.slot_date, inputs.slot_label, inputs.mode) || github.event.head_commit.message || github.event_name }}
+
+# Radar 2, único recolector en uso. El programador principal es un cron de Vercel
+# (workflow_dispatch); los cron de abajo son el respaldo, 90 minutos después.
+# El trabajo anterior está archivado en legado/workflows/radar-definitivo-20261222.yml.
+## PORACA_CONTINGENCY_HOLD_V1: 15/12/2026; preserve triggers, block the job until explicit recovery gate (#16).
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ops/radar-fallback-trigger.txt'
+  schedule:
+    # Un unico workflow: slots nominales 05:27/13:27/20:27 ART; backup +90m.
+    - cron: '57 9 * * *'
+    - cron: '57 17 * * *'
+    - cron: '57 0 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Corrida completa o incremental"
+        required: true
+        type: choice
+        default: incremental
+        options:
+          - incremental
+          - full
+          - radar2_pilot
+      origin:
+        description: "Origen explícito del nuevo programador; vacío si es manual"
+        type: string
+        required: false
+        default: ''
+      slot_date:
+        description: "Fecha civil ART YYYY-MM-DD"
+        type: string
+        required: false
+        default: ''
+      slot_label:
+        description: "Slot 05, 13 o 21"
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: poraca-radar-definitivo-isolated
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  # El mismo job integra rotación persistente, frontera de enlaces, memoria
+  # cultural y acceso público condicionado; no depende de herramientas de Work.
+  radar2_pilot:
+    if: ${{ false && ((github.event_name == 'schedule') || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'radar2_pilot' || inputs.mode == 'full' || inputs.mode == 'incremental')) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[radar2-pilot]'))) }}
+    name: Radar 2 - FULL e incremental
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Obtener codigo existente
+        uses: actions/checkout@v4
+      - name: Verificar sintaxis local sin dependencias
+        run: |
+          python3 -m compileall -q radar2
+          python3 -m unittest discover -s tests -p "test_radar2*.py" -v
+      - name: Preflight, fuentes, escritor limitado y readback en Neon
+        env:
+          NEON_RADAR_LIMITED_DATABASE_URL: ${{ secrets.NEON_RADAR_LIMITED_DATABASE_URL }}
+          # Optional, official Meta API; missing values disable the pilot without failing Radar.
+          META_IG_USER_ID: ${{ secrets.META_IG_USER_ID }}
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          META_GRAPH_VERSION: ${{ vars.META_GRAPH_VERSION }}
+          RADAR2_SCHEDULE: ${{ github.event.schedule }}
+          RADAR2_MODE: ${{ inputs.mode }}
+          RADAR2_DISPATCH_ORIGIN: ${{ inputs.origin }}
+          RADAR2_DISPATCH_DATE: ${{ inputs.slot_date }}
+          RADAR2_DISPATCH_LABEL: ${{ inputs.slot_label }}
+          GITHUB_TOKEN: ${{ github.token }}
+          META_APP_ID: ${{ vars.META_APP_ID }}
+          META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
+          META_TOKEN_EXPIRES_AT: ${{ vars.META_TOKEN_EXPIRES_AT }}
+          # Vacías usan los topes de radar2/transfer_budget.py.
+          RADAR2_LIMITE_CORRIDA_MB: ${{ vars.RADAR2_LIMITE_CORRIDA_MB }}
+          RADAR2_LIMITE_MES_MB: ${{ vars.RADAR2_LIMITE_MES_MB }}
+        run: python3 radar2/actions_pilot.py
+
+      - name: Conservar originales ante una interrupcion
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: radar2-acquisition-checkpoints
+          path: .radar2-checkpoints/*.json
+          if-no-files-found: ignore
+          retention-days: 7

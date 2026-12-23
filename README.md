@@ -2,11 +2,11 @@
 
 Junta anuncios culturales de La Plata (agendas, webs e Instagram por la vía oficial de Meta) y los guarda como propuestas **sin aprobar**. Nada de lo que encuentra se publica solo.
 
-**Estado (22/12/2026): en pausa.** El trabajo de `radar-definitivo.yml` tiene `false &&` en su condición. Se reactiva sólo con autorización expresa de Diego. Cambiar otra cosa de este repositorio no lo reactiva.
+**Estado (23/12/2026): en marcha**, contra la base nueva. Lo automático se pausa borrando la variable de GitHub `RADAR_ACTIVO`.
 
 | Carpeta | Qué es |
 |---|---|
-| `radar2/` | El recolector en uso. Entrada: `actions_pilot.py`. Contrato: `CONTRACT_V1.md` |
+| `radar2/` | El recolector en uso. Entrada: `corrida_nueva.py`. Contrato: `CONTRACT_V1.md` |
 | `tests/` | Pruebas de `radar2/`, sin red ni base de datos |
 | `sql/` | Esquema `radar2` de la base |
 | `ops/` | Disparador manual de `radar2/` |
@@ -16,21 +16,15 @@ Junta anuncios culturales de La Plata (agendas, webs e Instagram por la vía ofi
 
 ## Cómo corre
 
-1. Un cron de Vercel pide la corrida a las 05:27 (completa), 13:27 y 20:27 (incrementales), hora argentina.
-2. Los cron de GitHub son el respaldo, 90 minutos después. Si la corrida ya se hizo, no la repiten.
-3. `radar2/` comprueba que está en la base y con el permiso correctos, junta, interpreta, guarda y relee lo guardado.
+1. El programador de Vercel (proyecto `poraca-lp-privado`, archivo `vercel.json` de `poraca-lp`) pide la corrida a las 05:27, 13:27 y 20:27, hora argentina. Llega con menos de 15 minutos de demora.
+2. Los horarios de GitHub son el respaldo, 90 minutos después. Suelen llegar horas tarde. Si el turno ya se guardó, no hacen nada.
+3. `radar2/corrida_nueva.py` comprueba la base y el permiso, pregunta qué cuentas toca visitar, junta, interpreta y guarda propuestas. No relee el historial y no puede aprobar nada.
 
-El archivo `radar-definitivo.yml` conserva ese nombre porque el cron de Vercel lo llama por su identificador.
+- **Qué lee:** 05:27, todas las agendas; 13:27 y 20:27, sólo la del día. Todas visitan hasta 20 cuentas de Instagram.
+- **Pausa:** lo automático no corre si la variable `RADAR_ACTIVO` no vale `si`. Necesita la autorización de Diego y el secreto `RADAR_BASE_URL`.
+- **Corrida a mano:** desde Actions, "Radar", modo `full` o `incremental`, con lo demás vacío.
 
-## Base nueva
-
-`radar2/corrida_nueva.py`, con el trabajo `radar.yml`, reemplaza a la corrida anterior. Usa el mismo recolector y guarda en la base propia de Por Acá, definida en el repositorio privado `poraca-lp`. Le pregunta a la base qué cuentas toca visitar, entrega lo encontrado y no relee el historial. No puede aprobar nada.
-
-- **Horarios (Argentina):** 05:27 lee todas las agendas; 13:27 y 20:27, sólo la del día. Todas visitan hasta 20 cuentas de Instagram. Cada turno tiene un reintento 90 minutos después, que no hace nada si el primero se guardó.
-- **Pausa:** los horarios no corren mientras la variable de GitHub `RADAR_ACTIVO` no valga `si`. Necesita la autorización de Diego y el secreto `RADAR_BASE_URL`.
-- **Corrida a mano:** desde Actions, "Radar (base nueva)", modo `completa` o `corta`.
-
-Ya no depende del cron de Vercel: ese sigue llamando al trabajo anterior, que está en pausa.
+El trabajo es `radar-definitivo.yml`. Conserva ese nombre porque Vercel lo llama por su identificador. La base está definida en el repositorio privado `poraca-lp`. El trabajo anterior quedó en `legado/workflows/radar-definitivo-20261223.yml`.
 
 ## Topes de lectura de la base
 
