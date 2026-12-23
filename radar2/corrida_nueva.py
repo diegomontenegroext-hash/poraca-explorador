@@ -228,7 +228,10 @@ def turno(evento, cron='', modo='', numero='', ahora=None, origen='', dia='', et
     ahora = (ahora or datetime.now(ZONA)).astimezone(ZONA)
     if evento == 'workflow_dispatch' and (origen or dia or etiqueta):
         pedido = {'origin': origen, 'slot_date': dia, 'slot_label': etiqueta, 'mode': modo}
-        slot = resolve_vercel_slot(pedido, TURNOS_VERCEL, ZONA, ahora, ahora)
+        try:
+            slot = resolve_vercel_slot(pedido, TURNOS_VERCEL, ZONA, ahora, ahora)
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc  # el registro sólo muestra el motivo de los RuntimeError
         return datetime.fromisoformat(slot['nominal_at']).strftime('%Y-%m-%d %H:%M'), modo == 'full'
     if evento == 'workflow_dispatch':
         if modo not in ('full', 'incremental') or not numero.isdigit():

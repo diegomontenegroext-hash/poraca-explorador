@@ -137,7 +137,7 @@ class CorridaNueva(unittest.TestCase):
         self.assertEqual(v('2027-01-04', '21', 'incremental', '2027-01-04T23:34+00:00'), g('57 0 * * *', '2027-01-05T06:38+00:00'))
         for mal in (('2027-01-04', '05', 'incremental', '2027-01-04T08:33+00:00'), ('2027-01-03', '05', 'full', '2027-01-04T08:33+00:00'),
                     ('2027-01-04', '05', 'full', '2027-01-04T08:33+00:00', '')):
-            self.assertRaises(ValueError, v, *mal)
+            self.assertRaisesRegex(RuntimeError, 'VERCEL', v, *mal)
 
     def test_los_horarios_del_workflow_son_los_del_codigo_y_estan_en_pausa(self):
         texto = (cn.ROOT / '.github/workflows/radar-definitivo.yml').read_text()
