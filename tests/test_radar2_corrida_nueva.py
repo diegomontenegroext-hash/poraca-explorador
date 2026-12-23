@@ -72,6 +72,16 @@ class CorridaNueva(unittest.TestCase):
         for evento in ('Fiesta de cierre de año', 'Puertas cerradas, obra de teatro', 'Cierre del ciclo de cine'):
             self.assertEqual(quedan(evento), 1, evento)
 
+    def test_trayectoria_solo_si_la_cuenta_habla_de_si_misma(self):
+        def desde(cuenta, *textos):
+            docs = {str(i): {'profile_username': cuenta, 'published_at': '2026-10-02T10:00:00', 'text': t} for i, t in enumerate(textos)}
+            return [h['datos']['desde'] for h in cn.trayectorias(docs)]
+        self.assertEqual(desde('baigon58.cerveza', '✨ ¡11 AÑOS de BAIGÓN 58! ✨', 'Hace 11 años que venimos mezclando', 'Festejaremos los 17 años de cronopios'), [2015])
+        self.assertEqual(desde('casa_unclan', '12 AÑOS DE CASA UNCLAN ❤️', 'La fiesta más icónica cumple 10 AÑOS'), [2014])
+        self.assertEqual(desde('casapulsarlaplata', 'Hace 11 años llegamos al barrio'), [2015])
+        self.assertEqual(desde('ciudaddegatos', 'Este sábado cumplimos 10 años', 'caracolacontramano cumplen recién 20 años'), [2016])
+        self.assertEqual(desde('calle.uno', 'A 50 años de la noche de los lápices', 'Taller para niñxs de 6 a 12 años', 'Buscan que tengas 20 años de experiencia'), [])
+
     def test_el_informe_dice_que_no_se_pudo_leer(self):
         self.assertEqual([(x['cuenta'], x['codigo']) for x in self.correr()[0]['sin_leer']['cuentas']], [('cuenta.borrada', 110), ('sin.permiso', 190)])
         class C:
