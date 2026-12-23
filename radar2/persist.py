@@ -10,11 +10,11 @@ from urllib.request import Request,urlopen
 
 from transfer_budget import sumar
 
-def execute(conn,query,params=()):
+def execute(conn,query,params=(),url=None):
  host=urlsplit(conn).hostname
  if not host or not host.endswith('.neon.tech'):raise ValueError('Expected Neon endpoint')
  body=json.dumps({'query':query,'params':list(params)}).encode()
- req=Request('https://'+host+'/sql',data=body,headers={'Content-Type':'application/json','Neon-Connection-String':conn,'Neon-Raw-Text-Output':'true','Neon-Array-Mode':'false'})
+ req=Request(url or 'https://'+host+'/sql',data=body,headers={'Content-Type':'application/json','Neon-Connection-String':conn,'Neon-Raw-Text-Output':'true','Neon-Array-Mode':'false'})
  for attempt in range(3):
   try:
    with urlopen(req,timeout=45) as r:raw=r.read()
