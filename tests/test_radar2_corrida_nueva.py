@@ -22,7 +22,7 @@ def posteo(n, texto):
 
 
 POSTEOS = {
-    'guajira.bar': {'status': 'MEDIA_RETURNED', 'posts': [posteo(1, 'Taller de percusión. Inscripción abierta'), posteo(2, 'Clases de percusión todos los martes'), posteo(3, 'Gracias por venir')]},
+    'guajira.bar': {'status': 'MEDIA_RETURNED', 'posts': [posteo(1, 'Taller de percusión. Inscripción abierta'), posteo(2, 'Clases de percusión todos los martes'), posteo(3, 'Gracias por venir'), posteo(4, 'La sala permanecerá cerrada por receso de verano del ' + DIA[8:] + '/' + DIA[5:7] + '/' + DIA[:4])]},
     'cuenta.borrada': {'status': 'OFFICIAL_API_ERROR', 'http_status': 400, 'meta_error_code': 110, 'posts': []},
     'sin.permiso': {'status': 'OFFICIAL_API_ERROR', 'http_status': 400, 'meta_error_code': 190, 'posts': []},
 }
@@ -61,7 +61,22 @@ class CorridaNueva(unittest.TestCase):
         self.assertEqual((por['evento']['titulo'], por['evento']['fecha'], por['evento']['lugar'], por['evento']['datos']['hora'], por['evento']['datos']['categoria']), ('Recital de prueba', DIA, 'Guajira', '09:00', 'musica'))
         self.assertEqual(por['actividad']['datos'], {'funcion': 'ensena', 'cuenta': 'guajira.bar'})
         self.assertEqual(len(lote['hallazgos']), 2, 'dos anuncios del mismo taller son un solo hallazgo')
-        self.assertEqual(len(lote['documentos']), 4)
+        self.assertEqual(len(lote['documentos']), 5)
+
+    def test_un_aviso_de_cierre_no_es_un_evento(self):
+        doc = {'u': {'url': 'u', 'profile_username': 'sala'}}
+        def quedan(titulo):
+            return len(cn.hallazgos([{'id': '1', 'document_url': 'u', 'title': titulo, 'date': DIA}], doc))
+        for cierre in ('Casa Curutchet permanecerá cerrada por receso de verano', 'Estamos cerrados hasta marzo', 'Cerrado por vacaciones'):
+            self.assertEqual(quedan(cierre), 0, cierre)
+        for evento in ('Fiesta de cierre de año', 'Puertas cerradas, obra de teatro', 'Cierre del ciclo de cine'):
+            self.assertEqual(quedan(evento), 1, evento)
+
+    def test_el_informe_dice_que_no_se_pudo_leer(self):
+        self.assertEqual([(x['cuenta'], x['codigo']) for x in self.correr()[0]['sin_leer']['cuentas']], [('cuenta.borrada', 110), ('sin.permiso', 190)])
+        class C:
+            checks = [{'url': 'https://e.org/a?token=x', 'error': 'HTTPError: detalle privado'}, {'phase': 'genda', 'error': 'KeyError'}, {'url': 'https://e.org/b', 'status': 200}]
+        self.assertEqual(cn.errores(C, {})['fuentes'], [{'fuente': 'e.org/a', 'error': 'HTTPError'}, {'fuente': 'genda', 'error': 'KeyError'}])
 
     def test_dos_pasadas_iguales_entregan_lo_mismo(self):
         self.assertEqual(self.correr()[1], self.correr()[1])

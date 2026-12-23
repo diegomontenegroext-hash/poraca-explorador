@@ -39,6 +39,8 @@ LOTE_MAXIMO = 1_500_000
 CATEGORIAS = {'arte': 'artes', 'vino': 'vinos'}  # la web usa estos nombres; el resto coincide sin tildes
 ENSENA = re.compile(r'\b(?:taller(?:es)?|clases?|cursos?|seminarios?|workshop|masterclass|inscripcion(?:es)?)\b')
 REUNE = re.compile(r'\b(?:club de lectura|grupo de lectura|ronda de|milonga|pena folklorica|encuentro semanal)\b')
+# Un aviso de cierre trae fechas, pero no anuncia un evento.
+CIERRE = re.compile(r'\b(?:permanecera|permanece|estara|estaremos|esta|estamos|permaneceremos) cerrad[oa]s?\b|\bcerrad[oa]s? por (?:receso|vacaciones|feriado|refaccion(?:es)?|obras?)\b')
 # Un error de estos vale para todas las cuentas: no se da por visitada ninguna que falló así.
 ERRORES_GENERALES = {4, 10, 17, 32, 102, 190, 200}
 
@@ -106,6 +108,8 @@ def hallazgos(propuestas, documentos):
         if not d or not titulo or p.get('duplicate_of'):
             continue
         cuenta = d.get('profile_username')
+        if cuenta and CIERRE.search(norm(titulo)):
+            continue
         if p.get('date') and p.get('kind') not in ('historical', 'retrospective'):
             categoria = norm(p.get('category'))
             datos = {'hora': p['time'].zfill(5) if p.get('time') else None, 'categoria': CATEGORIAS.get(categoria, categoria) or None, 'fuente': p.get('source'), 'cuenta': cuenta,
@@ -129,6 +133,18 @@ def hallazgos(propuestas, documentos):
         h.update(documento=p['document_url'], datos={k: v for k, v in datos.items() if v is not None})
         salida.setdefault(h['id'], h)
     return list(salida.values())
+
+
+def errores(c, instagram):
+    """Qué no se pudo leer y por qué. El registro es público: sólo dirección, cuenta y código, sin mensajes."""
+    fuentes = []
+    for x in c.checks:
+        if x.get('error'):
+            u = urlsplit(x.get('url') or '')
+            fuentes.append({'fuente': (u.hostname or '') + u.path or x.get('phase') or x.get('source') or '?', 'error': re.split(r'[^A-Za-z0-9_]', str(x['error']))[0][:60]})
+    cuentas = [{'cuenta': r['username'], 'estado': r.get('status'), 'http': r.get('http_status'), 'codigo': r.get('meta_error_code'), 'subcodigo': r.get('meta_error_subcode')}
+               for r in instagram.get('results', []) if r.get('status') not in ('MEDIA_RETURNED', 'NO_MEDIA_RETURNED')]
+    return {'fuentes': fuentes, 'cuentas': cuentas}
 
 
 def lotes(corrida, documentos, encontrados, cuentas):
@@ -173,7 +189,7 @@ def correr(conn, corrida, completa, carpeta, recolector=Collector):
             escritos[k] += r.get(k, 0)
     return {'corrida': corrida, 'estado': 'guardada', 'documentos': len(c.docs), 'hallazgos': len(encontrados), 'escritos': escritos,
             'instagram': {k: instagram.get(k) for k in ('status', 'queries_sent', 'accounts_successful', 'accounts_failed')},
-            'fuentes_con_error': sum(bool(x.get('error')) for x in c.checks), 'leido_de_la_base_kb': round(leidos() / 1024, 1)}
+            'sin_leer': errores(c, instagram), 'leido_de_la_base_kb': round(leidos() / 1024, 1)}
 
 
 def turno(evento, cron='', modo='', numero='', ahora=None):
