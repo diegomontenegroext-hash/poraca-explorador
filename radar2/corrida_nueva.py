@@ -47,6 +47,7 @@ ANIOS_PROPIOS = re.compile(r'\b(?:cumplimos (\d{1,3}) anos|hace (?:ya )?(\d{1,3}
 CIERRE = re.compile(r'\b(?:permanecera|permanece|estara|estaremos|esta|estamos|permaneceremos) cerrad[oa]s?\b|\bcerrad[oa]s? por (?:receso|vacaciones|feriado|refaccion(?:es)?|obras?)\b')
 # Una línea que sólo dice cuántas entradas quedan no nombra el evento.
 AVISO = re.compile(r'(?:ultim[ao]s (?:localidades|entradas|lugares|tickets)|(?:entradas|localidades) agotadas|sold out|agotado)')
+MADRUGADA = 'Empieza pasada la medianoche.'
 # Un error de estos vale para todas las cuentas: no se da por visitada ninguna que falló así.
 ERRORES_GENERALES = {4, 10, 17, 32, 102, 190, 200}
 
@@ -120,17 +121,22 @@ def titulo_claro(titulo, texto):
     return titulo
 
 
-def noche(dia, hora, evidencia):
+def noche(dia, hora, evidencia, titulo='', texto=''):
     """Criterio de Diego: lo que empieza pasada la medianoche es de la noche en que se sale, a las 23:59.
     Los flyers y las agendas ya ponen esa fecha; los datos estructurados de una página ponen el día siguiente."""
     hora = hora.zfill(5) if hora else None
+    # Si la página lo dice con palabras, vale eso: "Kinky Nasty Noche del sábado 26, desde la medianoche".
+    dicho = re.search(re.escape(titulo) + r' Noche del \w+ (\d{1,2}), desde', texto or '') if titulo else None
+    vispera = (datetime.fromisoformat(dia) - timedelta(days=1)).date().isoformat()
+    if dicho and int(dicho[1]) in (int(dia[8:]), int(vispera[8:])):
+        return dia if int(dicho[1]) == int(dia[8:]) else vispera, '23:59', MADRUGADA
     if hora == '00:00':  # suele ser relleno: no dice nada de la hora ni corre el día
         return dia, None, None
     if not hora or hora >= '05:00':
         return dia, hora, None
     if '"startDate"' in (evidencia or ''):
-        dia = (datetime.fromisoformat(dia) - timedelta(days=1)).date().isoformat()
-    return dia, '23:59', 'Empieza pasada la medianoche.'
+        dia = vispera
+    return dia, '23:59', MADRUGADA
 
 
 def hallazgos(propuestas, documentos):
@@ -149,7 +155,7 @@ def hallazgos(propuestas, documentos):
             continue
         if p.get('date') and p.get('kind') not in ('historical', 'retrospective'):
             categoria = norm(p.get('category'))
-            dia, hora, aclaracion = noche(p['date'], p.get('time'), p.get('evidence'))
+            dia, hora, aclaracion = noche(p['date'], p.get('time'), p.get('evidence'), p['title'].strip(), d.get('text'))
             datos = {'hora': hora, 'descripcion': aclaracion, 'categoria': CATEGORIAS.get(categoria, categoria) or None, 'fuente': p.get('source'), 'cuenta': cuenta,
                      'cancelado': True if p.get('event_status') == 'cancelled' else None}
             h = {'id': p['id'], 'bandeja': 'evento', 'titulo': titulo[:220], 'fecha': dia,
