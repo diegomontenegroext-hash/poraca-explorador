@@ -44,6 +44,8 @@ ANIOS = re.compile(r'\b(\d{1,3}) anos (?:aniversario )?(?:de(?:l| la)? )?(.{4,40
 ANIOS_PROPIOS = re.compile(r'\b(?:cumplimos (\d{1,3}) anos|hace (?:ya )?(\d{1,3}) anos (?:que )?(?:venimos|llegamos|abrimos|empezamos|nacimos|arrancamos|estamos|existimos))\b')
 # Un aviso de cierre trae fechas, pero no anuncia un evento.
 CIERRE = re.compile(r'\b(?:permanecera|permanece|estara|estaremos|esta|estamos|permaneceremos) cerrad[oa]s?\b|\bcerrad[oa]s? por (?:receso|vacaciones|feriado|refaccion(?:es)?|obras?)\b')
+# Una línea que sólo dice cuántas entradas quedan no nombra el evento.
+AVISO = re.compile(r'(?:ultim[ao]s (?:localidades|entradas|lugares|tickets)|(?:entradas|localidades) agotadas|sold out|agotado)')
 # Un error de estos vale para todas las cuentas: no se da por visitada ninguna que falló así.
 ERRORES_GENERALES = {4, 10, 17, 32, 102, 190, 200}
 
@@ -101,6 +103,22 @@ def visitadas(instagram):
     return salida
 
 
+def titulo_claro(titulo, texto):
+    """El nombre del evento cuando el título salió de un aviso de entradas o es sólo el nombre de una cuenta."""
+    lineas = [linea for linea in (l.strip(' ✅✨🎸🎶🔥!¡') for l in (texto or '').splitlines()) if linea]
+    corte = titulo.strip(' ✅✨🎸🎶🔥!¡')
+    if corte not in lineas[:-1]:
+        return titulo
+    siguiente = lineas[lineas.index(corte) + 1]
+    if not siguiente[0].isalpha() or len(siguiente) > 80 or re.match(r'a la gorra|entrada|desde las|hoy\b', norm(siguiente)):
+        return titulo
+    if AVISO.fullmatch(norm(corte)):
+        return siguiente
+    if ' ' not in corte and re.fullmatch(r'[a-z0-9_.]{6,}', corte):
+        return f'{corte}: {siguiente}'
+    return titulo
+
+
 def hallazgos(propuestas, documentos):
     """Sólo datos que definen el hallazgo. Fechas de lectura, versiones y textos quedan afuera:
     si entraran, cada pasada parecería un cambio y volvería a la cola algo ya decidido."""
@@ -111,6 +129,8 @@ def hallazgos(propuestas, documentos):
         if not d or not titulo or p.get('duplicate_of'):
             continue
         cuenta = d.get('profile_username')
+        if cuenta and p.get('date'):
+            titulo = titulo_claro(titulo, d.get('text'))
         if cuenta and CIERRE.search(norm(titulo)):
             continue
         if p.get('date') and p.get('kind') not in ('historical', 'retrospective'):
