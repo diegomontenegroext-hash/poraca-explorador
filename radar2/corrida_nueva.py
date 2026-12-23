@@ -39,6 +39,9 @@ LOTE_MAXIMO = 1_500_000
 CATEGORIAS = {'arte': 'artes', 'vino': 'vinos'}  # la web usa estos nombres; el resto coincide sin tildes
 ENSENA = re.compile(r'\b(?:taller(?:es)?|clases?|cursos?|seminarios?|workshop|masterclass|inscripcion(?:es)?)\b')
 REUNE = re.compile(r'\b(?:club de lectura|grupo de lectura|ronda de|milonga|pena folklorica|encuentro semanal)\b')
+# Trayectoria: sólo si la cuenta habla de sí misma. "A 50 años de..." o el aniversario de una banda no cuentan.
+ANIOS = re.compile(r'\b(\d{1,3}) anos (?:aniversario )?(?:de(?:l| la)? )?(.{4,40})')
+ANIOS_PROPIOS = re.compile(r'\b(?:cumplimos (\d{1,3}) anos|hace (?:ya )?(\d{1,3}) anos (?:que )?(?:venimos|llegamos|abrimos|empezamos|nacimos|arrancamos|estamos|existimos))\b')
 # Un aviso de cierre trae fechas, pero no anuncia un evento.
 CIERRE = re.compile(r'\b(?:permanecera|permanece|estara|estaremos|esta|estamos|permaneceremos) cerrad[oa]s?\b|\bcerrad[oa]s? por (?:receso|vacaciones|feriado|refaccion(?:es)?|obras?)\b')
 # Un error de estos vale para todas las cuentas: no se da por visitada ninguna que falló así.
@@ -135,6 +138,33 @@ def hallazgos(propuestas, documentos):
     return list(salida.values())
 
 
+def trayectorias(documentos):
+    """Desde qué año funciona cada cuenta, según sus aniversarios. Un hallazgo por cuenta."""
+    dichos = {}
+    for url, d in sorted(documentos.items()):
+        cuenta, publicado = d.get('profile_username'), str(d.get('published_at') or '')[:4]
+        if not cuenta or not publicado.isdigit():
+            continue
+        texto, propio = norm(d.get('text')), re.sub(r'[^a-z0-9]', '', cuenta.lower())
+        anios = {int(m[1] or m[2]) for m in ANIOS_PROPIOS.finditer(texto)}
+        for m in ANIOS.finditer(texto):
+            # El nombre que sigue tiene que ser el comienzo del nombre de la cuenta: "11 años de Baigón 58".
+            pegado = ''
+            for palabra in m[2].split():
+                pegado += palabra
+                if len(pegado) >= 6 and propio.startswith(pegado):
+                    anios.add(int(m[1]))
+        for n in anios:
+            if 1 <= n <= 150:
+                dichos.setdefault(cuenta, {}).setdefault(int(publicado) - n, []).append(url)
+    salida = []
+    for cuenta, anos in sorted(dichos.items()):
+        desde = min(anos, key=lambda a: (-len(anos[a]), a))
+        salida.append({'id': sha('dato|trayectoria|' + cuenta), 'bandeja': 'dato', 'titulo': f'Funciona desde {desde}',
+                       'documento': anos[desde][0], 'datos': {'dato': 'trayectoria', 'desde': desde, 'cuenta': cuenta}})
+    return salida
+
+
 def errores(c, instagram):
     """Qué no se pudo leer y por qué. El registro es público: sólo dirección, cuenta y código, sin mensajes."""
     fuentes = []
@@ -179,7 +209,7 @@ def correr(conn, corrida, completa, carpeta, recolector=Collector):
     if not c.docs:
         raise RuntimeError('NO_SE_LEYO_NINGUNA_FUENTE')
     resultado = reconcile({'documents': list(c.docs.values()), 'proposals': list(c.proposals.values())}, [])
-    encontrados = hallazgos(resultado['proposals'], c.docs)
+    encontrados = hallazgos(resultado['proposals'], c.docs) + trayectorias(c.docs)
     controlar_corrida('antes de guardar')
     escritos = {'documentos': 0, 'hallazgos': 0}
     for lote in lotes(corrida, c.docs, encontrados, visitadas(instagram)):
