@@ -72,6 +72,21 @@ class CorridaNueva(unittest.TestCase):
         for evento in ('Fiesta de cierre de año', 'Puertas cerradas, obra de teatro', 'Cierre del ciclo de cine'):
             self.assertEqual(quedan(evento), 1, evento)
 
+    def test_el_titulo_nombra_el_evento(self):
+        salinas = 'ÚLTIMAS LOCALIDADES!!!!\n\nLUIS SALINAS 🎸✨\nCon artistas invitados\n📆 SÁBADO 26.12'
+        agenda = '📆 Sábado 26\n✅  esquinatributo87 \nTributo a Los Piojos\n🕐  20.00 hs.\n✅  purediscook \n🕐 20.30 hs.\n✅ DJ SET\nfllagomarsino\n✅ bandanueva \nA la gorra\nfin'
+        for titulo, texto, esperado in (
+                ('ÚLTIMAS LOCALIDADES', salinas, 'LUIS SALINAS 🎸✨'.strip(' ✨🎸')),
+                ('LUIS SALINAS 🎸', salinas, 'LUIS SALINAS 🎸'),
+                ('esquinatributo87', agenda, 'esquinatributo87: Tributo a Los Piojos'),
+                ('purediscook', agenda, 'purediscook'),
+                ('DJ SET', agenda, 'DJ SET'),
+                ('bandanueva', agenda, 'bandanueva'),
+                ('ÚLTIMAS LOCALIDADES', 'ÚLTIMAS LOCALIDADES\n📆 SÁBADO 26.12', 'ÚLTIMAS LOCALIDADES'),
+                ('Otro título', '', 'Otro título')):
+            [h] = cn.hallazgos([{'id': '1', 'document_url': 'u', 'title': titulo, 'date': DIA}], {'u': {'url': 'u', 'profile_username': 'sala', 'text': texto}})
+            self.assertEqual(h['titulo'], esperado)
+
     def test_trayectoria_solo_si_la_cuenta_habla_de_si_misma(self):
         def desde(cuenta, *textos):
             docs = {str(i): {'profile_username': cuenta, 'published_at': '2026-10-02T10:00:00', 'text': t} for i, t in enumerate(textos)}
