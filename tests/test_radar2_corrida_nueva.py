@@ -88,8 +88,8 @@ class CorridaNueva(unittest.TestCase):
             self.assertEqual(h['titulo'], esperado)
 
     def test_la_madrugada_es_de_la_noche_en_que_se_sale(self):
-        def queda(dia, hora, evidencia):
-            [h] = cn.hallazgos([{'id': '1', 'document_url': 'u', 'title': 'Fiesta', 'date': dia, 'time': hora, 'evidence': evidencia}], {'u': {'url': 'u'}})
+        def queda(dia, hora, evidencia, texto=''):
+            [h] = cn.hallazgos([{'id': '1', 'document_url': 'u', 'title': 'Fiesta', 'date': dia, 'time': hora, 'evidence': evidencia}], {'u': {'url': 'u', 'text': texto}})
             return h['fecha'], h['datos'].get('hora'), 'descripcion' in h['datos']
         ficha = json.dumps({'@type': 'Event', 'startDate': '2027-01-01T01:00:00-03:00'})
         self.assertEqual(queda('2027-01-01', '01:00', ficha), ('2026-12-31', '23:59', True), 'la página da el día calendario')
@@ -98,6 +98,11 @@ class CorridaNueva(unittest.TestCase):
         self.assertEqual(queda('2026-12-31', '00:00', ficha), ('2026-12-31', None, False), 'las 00:00 suelen ser relleno')
         self.assertEqual(queda('2026-12-31', '06:30', ficha), ('2026-12-31', '06:30', False), 'una salida temprana no es una fiesta')
         self.assertEqual(queda('2026-12-31', None, ficha), ('2026-12-31', None, False))
+        pagina = 'Otra 21:00 hs · Sala 31 DIC Fiesta Noche del jueves 31, desde la medianoche · Guajira Bar'
+        self.assertEqual(queda('2027-01-01', None, ficha, pagina), ('2026-12-31', '23:59', True), 'la página lo dice con palabras')
+        self.assertEqual(queda('2027-01-01', '01:00', ficha, pagina), ('2026-12-31', '23:59', True), 'no se corre dos veces')
+        self.assertEqual(queda('2026-12-31', None, ficha, pagina), ('2026-12-31', '23:59', True))
+        self.assertEqual(queda('2027-01-05', '21:00', ficha, pagina), ('2027-01-05', '21:00', False), 'otra función del mismo título')
 
     def test_trayectoria_solo_si_la_cuenta_habla_de_si_misma(self):
         def desde(cuenta, *textos):
