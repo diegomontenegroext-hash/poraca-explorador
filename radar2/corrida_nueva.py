@@ -120,6 +120,19 @@ def titulo_claro(titulo, texto):
     return titulo
 
 
+def noche(dia, hora, evidencia):
+    """Criterio de Diego: lo que empieza pasada la medianoche es de la noche en que se sale, a las 23:59.
+    Los flyers y las agendas ya ponen esa fecha; los datos estructurados de una página ponen el día siguiente."""
+    hora = hora.zfill(5) if hora else None
+    if hora == '00:00':  # suele ser relleno: no dice nada de la hora ni corre el día
+        return dia, None, None
+    if not hora or hora >= '05:00':
+        return dia, hora, None
+    if '"startDate"' in (evidencia or ''):
+        dia = (datetime.fromisoformat(dia) - timedelta(days=1)).date().isoformat()
+    return dia, '23:59', 'Empieza pasada la medianoche.'
+
+
 def hallazgos(propuestas, documentos):
     """Sólo datos que definen el hallazgo. Fechas de lectura, versiones y textos quedan afuera:
     si entraran, cada pasada parecería un cambio y volvería a la cola algo ya decidido."""
@@ -136,9 +149,10 @@ def hallazgos(propuestas, documentos):
             continue
         if p.get('date') and p.get('kind') not in ('historical', 'retrospective'):
             categoria = norm(p.get('category'))
-            datos = {'hora': p['time'].zfill(5) if p.get('time') else None, 'categoria': CATEGORIAS.get(categoria, categoria) or None, 'fuente': p.get('source'), 'cuenta': cuenta,
+            dia, hora, aclaracion = noche(p['date'], p.get('time'), p.get('evidence'))
+            datos = {'hora': hora, 'descripcion': aclaracion, 'categoria': CATEGORIAS.get(categoria, categoria) or None, 'fuente': p.get('source'), 'cuenta': cuenta,
                      'cancelado': True if p.get('event_status') == 'cancelled' else None}
-            h = {'id': p['id'], 'bandeja': 'evento', 'titulo': titulo[:220], 'fecha': p['date'],
+            h = {'id': p['id'], 'bandeja': 'evento', 'titulo': titulo[:220], 'fecha': dia,
                  'lugar': (p.get('venue') or '')[:220] or None}
         elif p.get('kind') == 'place_recommendation':
             datos = {'recomienda': cuenta}
