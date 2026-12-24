@@ -47,7 +47,13 @@ ANIO_EN_PERFIL = re.compile(r'\b(?:desde(?: el)?|fundad[oa]s? en|est) ((?:18|19|
 # Un aviso de cierre trae fechas, pero no anuncia un evento.
 CIERRE = re.compile(r'\b(?:permanecera|permanece|estara|estaremos|esta|estamos|permaneceremos) cerrad[oa]s?\b|\bcerrad[oa]s? por (?:receso|vacaciones|feriado|refaccion(?:es)?|obras?)\b')
 # Una línea que sólo dice cuántas entradas quedan no nombra el evento.
-AVISO = re.compile(r'(?:ultim[ao]s (?:localidades|entradas|lugares|tickets)|(?:entradas|localidades) agotadas|sold out|agotado)')
+AVISO = re.compile(r'(?:ultim[ao]s (?:localidades|entradas|lugares|tickets)|(?:entradas|localidades) agotadas|sold out|agotado|sorteo\b.*)')
+# Encabezados de una guía o de una agenda: separan secciones, no nombran un evento.
+ENCABEZADO = re.compile(r'(?:ferias?|agenda|que abre|(?:despues|pasada) (?:de )?(?:la )?medianoche)')
+GUIA_DEL_DIA = re.compile(r'\W*[A-ZÁÉÍÓÚÑ ]{4,40} — (?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo) \d{1,2} en La Plata\W*')
+# Un renglón de lugar, hora o fecha dentro de un anuncio.
+RENGLON = re.compile(r'\s*(?:📍|🕐|🕗|🕣|🕘|⏰|📆|🗓)')
+SIN_LUGARES = re.compile(r'\s*\(?\b(?:entradas agotadas|localidades agotadas|sold out|agotado)\b\)?\s*$|\s+(?:y )?gratis\s*$', re.I)
 # Precio, entrada libre y venta quedan fuera de Por Acá (Diego, 23/12/2026): se cortan del título desde donde empiezan.
 PRECIO = re.compile(r'(?:[\s.,;:|·+(-]|\b(?:con|las?|consumici[oó]n|y)\b)*(?:[🏷🎟🎫]|\(?\b(?:entradas?|anticipadas?|preventa|bono contribuci[oó]n|derecho de espect[aá]culo)\b[^.]{0,30}(?:\$|\bpesos\b|\blibre\b|\bgratis\b|\bgratuit)|\ba la gorra\b|\$\s?\d).*$', re.I | re.S)
 MADRUGADA = 'Empieza pasada la medianoche.'
@@ -121,8 +127,24 @@ def perfiles(instagram):
     return salida
 
 
+def nombre_del_renglon(titulo, texto):
+    """Cuando el título es un renglón de lugar u hora, el nombre está antes: entre comillas en
+    el encabezado de la publicación, o en la línea que abre ese mismo bloque."""
+    lineas = [l.strip() for l in (texto or '').splitlines()]
+    entre_comillas = re.search(r'[“"]([^”"]{3,120})[”"]', next((l for l in lineas if l), ''))
+    if entre_comillas:
+        return entre_comillas[1].strip()
+    donde = next((i for i, l in enumerate(lineas) if norm(l) and norm(l) == norm(titulo)), 0)
+    while donde > 0 and RENGLON.match(lineas[donde]):
+        donde -= 1
+    nombre = re.sub(r'^y\s+', '', lineas[donde]) if lineas else ''
+    return None if RENGLON.match(nombre) or len(norm(nombre)) < 4 or len(nombre) > 80 else nombre
+
+
 def titulo_claro(titulo, texto):
     """El nombre del evento cuando el título salió de un aviso de entradas o es sólo el nombre de una cuenta."""
+    if RENGLON.match(titulo):
+        return nombre_del_renglon(titulo, texto) or titulo
     lineas = [linea for linea in (l.strip(' ✅✨🎸🎶🔥!¡') for l in (texto or '').splitlines()) if linea]
     corte = titulo.strip(' ✅✨🎸🎶🔥!¡')
     if corte not in lineas[:-1]:
@@ -132,14 +154,19 @@ def titulo_claro(titulo, texto):
         return titulo
     if AVISO.fullmatch(norm(corte)):
         return siguiente
-    if ' ' not in corte and re.fullmatch(r'[a-z0-9_.]{6,}', corte):
+    if re.fullmatch(r'[a-z0-9_.]{6,}', corte) and not re.fullmatch(r'[a-z0-9_.]+', siguiente):  # dos cuentas seguidas son una lista
         return f'{corte}: {siguiente}'
     return titulo
 
 
 def sin_precio(titulo):
-    corto = PRECIO.sub('', titulo).strip()
+    corto = SIN_LUGARES.sub('', PRECIO.sub('', titulo)).strip()
     return corto if len(norm(corto)) >= 4 else titulo
+
+
+def no_abre(texto, fecha):
+    """"24/25 - 31/1 no abrimos" trae una fecha, pero para avisar que ese día no hay nada."""
+    return bool(fecha) and any(fecha in l and re.search(r'\b(?:no abrimos|no abriremos|cerrad[oa]s?)\b', norm(l)) for l in (texto or '').splitlines())
 
 
 def noche(dia, hora, evidencia, titulo='', texto=''):
@@ -174,15 +201,19 @@ def hallazgos(propuestas, documentos):
             titulo = titulo_claro(titulo, d.get('text'))
         if p.get('date'):
             titulo = sin_precio(titulo)
-        if cuenta and CIERRE.search(norm(titulo)):
-            continue
+        if cuenta:
+            titulo = re.sub(r'^[—–-]\s*', '', titulo)
+            if CIERRE.search(norm(titulo)) or p.get('date') and (
+                    ENCABEZADO.fullmatch(norm(titulo)) or GUIA_DEL_DIA.fullmatch(titulo) or no_abre(d.get('text'), (p.get('field_evidence') or {}).get('date'))):
+                continue
         if p.get('date') and p.get('kind') not in ('historical', 'retrospective'):
             categoria = norm(p.get('category'))
             dia, hora, aclaracion = noche(p['date'], p.get('time'), p.get('evidence'), p['title'].strip(), d.get('text'))
             datos = {'hora': hora, 'descripcion': aclaracion, 'categoria': CATEGORIAS.get(categoria, categoria) or None, 'fuente': p.get('source'), 'cuenta': cuenta,
                      'cancelado': True if p.get('event_status') == 'cancelled' else None}
             h = {'id': p['id'], 'bandeja': 'evento', 'titulo': titulo[:220], 'fecha': dia,
-                 'lugar': (p.get('venue') or '')[:220] or None}
+                 # "safaeraoficialokk Club San Luis": sobra la cuenta que va antes del nombre del lugar.
+                 'lugar': re.sub(r'^[a-z0-9_.]{6,}\s+(?=[A-ZÁÉÍÓÚÑ])', '', p.get('venue') or '')[:220] or None}
         elif p.get('kind') == 'place_recommendation':
             datos = {'recomienda': cuenta}
             h = {'id': sha('lugar|' + norm(titulo)), 'bandeja': 'lugar', 'titulo': titulo[:220], 'lugar': titulo[:220]}

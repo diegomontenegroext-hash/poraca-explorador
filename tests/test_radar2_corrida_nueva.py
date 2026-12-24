@@ -84,9 +84,42 @@ class CorridaNueva(unittest.TestCase):
                 ('DJ SET', agenda, 'DJ SET'),
                 ('bandanueva', agenda, 'bandanueva'),
                 ('ÚLTIMAS LOCALIDADES', 'ÚLTIMAS LOCALIDADES\n📆 SÁBADO 26.12', 'ÚLTIMAS LOCALIDADES'),
+                ('feriauna', 'ferias:\nferiauna\nferiaotra\nfin', 'feriauna'),
                 ('Otro título', '', 'Otro título')):
             [h] = cn.hallazgos([{'id': '1', 'document_url': 'u', 'title': titulo, 'date': DIA}], {'u': {'url': 'u', 'profile_username': 'sala', 'text': texto}})
             self.assertEqual(h['titulo'], esperado)
+
+    def test_un_renglon_o_un_encabezado_no_es_un_titulo(self):
+        guia = '💥JUEVES 24 EN LA PLATA - "Fiesta del Parque" en Parque San Martín\n\n🕐 02:00 hs (noche del jueves 24 al viernes 25)\n📍 Parque San Martín, La Plata\n\nTodo sobre la fiesta.'
+        meses = 'anticipo de planes\n\n12 de diciembre\nferiaenelbarrio\n\ny feriaentramada \n🗓️ 19 de diciembre \n📍Teatro Argentino \n🗓️ 20 de diciembre \n📍Club de Villa Elisa'
+        def titulo(t, texto, **mas):
+            r = cn.hallazgos([{'id': '1', 'document_url': 'u', 'title': t, 'date': DIA, **mas}], {'u': {'url': 'u', 'profile_username': 'guia', 'text': texto}})
+            return r[0]['titulo'] if r else None
+        for t, texto, esperado in (
+                ('🕐 02:00 hs (noche del jueves 24 al viernes 25)', guia, 'Fiesta del Parque'),
+                ('📍 Parque San Martín, La Plata', guia, 'Fiesta del Parque'),
+                ('📍Teatro Argentino', meses, 'feriaentramada'),
+                ('📍Club de Villa Elisa', meses, 'feriaentramada'),
+                ('📍 Plaza Moreno', '📍 Plaza Moreno\nNos vemos', '📍 Plaza Moreno'),
+                ('📍 AGENDA — jueves 24 en La Plata', '📍 AGENDA — jueves 24 en La Plata\n\n20:00 — Misa', None),
+                ('📍 MÚSICA Y BARES — jueves 24 en La Plata', '', None),
+                ('¿qué abre?', 'viernes ¿qué abre?', None),
+                ('después de medianoche:', '', None),
+                ('ferias:', '', None),
+                ('Feria del Playón', '', 'Feria del Playón'),
+                ('La Noche de las Ferias', '', 'La Noche de las Ferias'),
+                ('Agenda de poesía', '', 'Agenda de poesía'),
+                ('— LUCES EN EL ESPEJO', '', 'LUCES EN EL ESPEJO'),
+                ('¡SORTEO ESPECIAL DE FIN DE AÑO! 🎸', '¡SORTEO ESPECIAL DE FIN DE AÑO! 🎸✨\n\nLUIS SALINAS & INVITADOS\nmás', 'LUIS SALINAS & INVITADOS'),
+                ('Manteca - Edición Navidad (entradas agotadas)', '', 'Manteca - Edición Navidad'),
+                ('Navidad Cubano: open air gratis', '', 'Navidad Cubano: open air')):
+            self.assertEqual(titulo(t, texto), esperado, t)
+        horarios = 'Abrimos los martes con dj\nMartes 29 - anita\n•24/25 - 31/1 no abrimos'
+        self.assertIsNone(titulo('Últimas noches del año', horarios, field_evidence={'date': '31/1'}))
+        self.assertEqual(titulo('Últimas noches del año', horarios, field_evidence={'date': 'Martes 29'}), 'Últimas noches del año')
+        for lugar, esperado in (('safaeraoficial Club San Luis', 'Club San Luis'), ('neon_la_plata', 'neon_la_plata'), ('Teatro Argentino', 'Teatro Argentino')):
+            [h] = cn.hallazgos([{'id': '1', 'document_url': 'u', 'title': 'Fiesta', 'date': DIA, 'venue': lugar}], {'u': {'url': 'u'}})
+            self.assertEqual(h['lugar'], esperado)
 
     def test_el_precio_no_va_en_el_titulo(self):
         for titulo, esperado in (
