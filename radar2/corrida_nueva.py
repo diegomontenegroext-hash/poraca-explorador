@@ -38,7 +38,6 @@ TURNOS_VERCEL = {'05': ('full', 5), '13': ('incremental', 13), '21': ('increment
 TURNOS = {'57 9 * * *': ('05:27', True), '57 17 * * *': ('13:27', False), '57 0 * * *': ('20:27', False)}
 LOTE_MAXIMO = 1_500_000
 CATEGORIAS = {'arte': 'artes', 'vino': 'vinos'}  # la web usa estos nombres; el resto coincide sin tildes
-ENSENA = re.compile(r'\b(?:taller(?:es)?|clases?|cursos?|seminarios?|workshop|masterclass|inscripcion(?:es)?)\b')
 REUNE = re.compile(r'\b(?:club de lectura|grupo de lectura|ronda de|milonga|pena folklorica|encuentro semanal)\b')
 # Trayectoria: sólo si la cuenta habla de sí misma. "A 50 años de..." o el aniversario de una banda no cuentan.
 ANIOS = re.compile(r'\b(\d{1,3}) anos (?:aniversario )?(?:de(?:l| la)? )?(.{4,40})')
@@ -47,6 +46,8 @@ ANIOS_PROPIOS = re.compile(r'\b(?:cumplimos (\d{1,3}) anos|hace (?:ya )?(\d{1,3}
 CIERRE = re.compile(r'\b(?:permanecera|permanece|estara|estaremos|esta|estamos|permaneceremos) cerrad[oa]s?\b|\bcerrad[oa]s? por (?:receso|vacaciones|feriado|refaccion(?:es)?|obras?)\b')
 # Una línea que sólo dice cuántas entradas quedan no nombra el evento.
 AVISO = re.compile(r'(?:ultim[ao]s (?:localidades|entradas|lugares|tickets)|(?:entradas|localidades) agotadas|sold out|agotado)')
+# Precio, entrada libre y venta quedan fuera de Por Acá (Diego, 23/12/2026): se cortan del título desde donde empiezan.
+PRECIO = re.compile(r'(?:[\s.,;:|·+(-]|\b(?:con|las?|consumici[oó]n|y)\b)*(?:[🏷🎟🎫]|\(?\b(?:entradas?|anticipadas?|preventa|bono contribuci[oó]n|derecho de espect[aá]culo)\b[^.]{0,30}(?:\$|\bpesos\b|\blibre\b|\bgratis\b|\bgratuit)|\ba la gorra\b|\$\s?\d).*$', re.I | re.S)
 MADRUGADA = 'Empieza pasada la medianoche.'
 # Un error de estos vale para todas las cuentas: no se da por visitada ninguna que falló así.
 ERRORES_GENERALES = {4, 10, 17, 32, 102, 190, 200}
@@ -121,6 +122,11 @@ def titulo_claro(titulo, texto):
     return titulo
 
 
+def sin_precio(titulo):
+    corto = PRECIO.sub('', titulo).strip()
+    return corto if len(norm(corto)) >= 4 else titulo
+
+
 def noche(dia, hora, evidencia, titulo='', texto=''):
     """Criterio de Diego: lo que empieza pasada la medianoche es de la noche en que se sale, a las 23:59.
     Los flyers y las agendas ya ponen esa fecha; los datos estructurados de una página ponen el día siguiente."""
@@ -151,6 +157,8 @@ def hallazgos(propuestas, documentos):
         cuenta = d.get('profile_username')
         if cuenta and p.get('date'):
             titulo = titulo_claro(titulo, d.get('text'))
+        if p.get('date'):
+            titulo = sin_precio(titulo)
         if cuenta and CIERRE.search(norm(titulo)):
             continue
         if p.get('date') and p.get('kind') not in ('historical', 'retrospective'):
@@ -164,14 +172,12 @@ def hallazgos(propuestas, documentos):
             datos = {'recomienda': cuenta}
             h = {'id': sha('lugar|' + norm(titulo)), 'bandeja': 'lugar', 'titulo': titulo[:220], 'lugar': titulo[:220]}
         elif cuenta and p.get('kind') == 'document':
-            # Un taller se anuncia en muchas publicaciones: queda un solo hallazgo por cuenta y función.
-            texto = norm(d.get('text'))
-            funcion = 'ensena' if p.get('content_type') == 'regular_class' or ENSENA.search(texto) else 'reune' if REUNE.search(texto) else None
-            if not funcion:
+            # Que alguien dé clases no es un hallazgo: hay cientos. Lo distinto lo muestra la vista "senales" de la base.
+            if not REUNE.search(norm(d.get('text'))):
                 continue
-            datos = {'funcion': funcion, 'cuenta': cuenta}
-            h = {'id': sha('actividad|' + cuenta + '|' + funcion), 'bandeja': 'actividad',
-                 'titulo': 'Clases y talleres' if funcion == 'ensena' else 'Grupos y encuentros'}
+            # Un grupo se anuncia en muchas publicaciones: queda un solo hallazgo por cuenta.
+            datos = {'funcion': 'reune', 'cuenta': cuenta}
+            h = {'id': sha('actividad|' + cuenta + '|reune'), 'bandeja': 'actividad', 'titulo': 'Grupos y encuentros'}
         else:
             continue
         h.update(documento=p['document_url'], datos={k: v for k, v in datos.items() if v is not None})
