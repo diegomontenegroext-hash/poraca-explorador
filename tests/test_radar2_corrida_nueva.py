@@ -22,7 +22,7 @@ def posteo(n, texto):
 
 
 POSTEOS = {
-    'guajira.bar': {'status': 'MEDIA_RETURNED', 'posts': [posteo(1, 'Taller de percusión. Inscripción abierta'), posteo(2, 'Club de lectura, y clases de percusión todos los martes'), posteo(3, 'Vuelve el club de lectura'), posteo(4, 'La sala permanecerá cerrada por receso de verano del ' + DIA[8:] + '/' + DIA[5:7] + '/' + DIA[:4])]},
+    'guajira.bar': {'status': 'MEDIA_RETURNED', 'profile': {'name': 'Guajira', 'biography': '49 entre 4 y 5'}, 'posts': [posteo(1, 'Taller de percusión. Inscripción abierta'), posteo(2, 'Club de lectura, y clases de percusión todos los martes'), posteo(3, 'Vuelve el club de lectura'), posteo(4, 'La sala permanecerá cerrada por receso de verano del ' + DIA[8:] + '/' + DIA[5:7] + '/' + DIA[:4])]},
     'cuenta.borrada': {'status': 'OFFICIAL_API_ERROR', 'http_status': 400, 'meta_error_code': 110, 'posts': []},
     'sin.permiso': {'status': 'OFFICIAL_API_ERROR', 'http_status': 400, 'meta_error_code': 190, 'posts': []},
 }
@@ -61,7 +61,8 @@ class CorridaNueva(unittest.TestCase):
         self.assertEqual((por['evento']['titulo'], por['evento']['fecha'], por['evento']['lugar'], por['evento']['datos']['hora'], por['evento']['datos']['categoria']), ('Recital de prueba', DIA, 'Guajira', '09:00', 'musica'))
         self.assertEqual(por['actividad']['datos'], {'funcion': 'reune', 'cuenta': 'guajira.bar'})
         self.assertEqual(len(lote['hallazgos']), 2, 'dos anuncios del mismo grupo son un solo hallazgo y las clases no son ninguno')
-        self.assertEqual(len(lote['documentos']), 5)
+        self.assertEqual(len(lote['documentos']), 6)
+        self.assertIn('Guajira\n49 entre 4 y 5', [d['texto'] for d in lote['documentos'] if d['cuenta'] == 'instagram:guajira.bar'])
 
     def test_un_aviso_de_cierre_no_es_un_evento(self):
         doc = {'u': {'url': 'u', 'profile_username': 'sala'}}
@@ -130,6 +131,18 @@ class CorridaNueva(unittest.TestCase):
         self.assertEqual(desde('casapulsarlaplata', 'Hace 11 años llegamos al barrio'), [2015])
         self.assertEqual(desde('ciudaddegatos', 'Este sábado cumplimos 10 años', 'caracolacontramano cumplen recién 20 años'), [2016])
         self.assertEqual(desde('calle.uno', 'A 50 años de la noche de los lápices', 'Taller para niñxs de 6 a 12 años', 'Buscan que tengas 20 años de experiencia'), [])
+
+    def test_lo_que_la_cuenta_dice_de_si(self):
+        def con(**campos):
+            return cn.perfiles({'results': [{'username': 'libreria', 'meta_profile_v1': {'fields': campos}}, {'username': 'rota'}]})
+        docs = con(name='Librería', biography='Libros usados. Desde 1998\n16 e/ 49 y 50', website='https://libreria.example.org', followers_count=9)
+        [(url, d)] = docs.items()
+        self.assertEqual(url, 'https://www.instagram.com/libreria/#perfil')
+        self.assertEqual(d['text'], 'Librería\nLibros usados. Desde 1998\n16 e/ 49 y 50\nhttps://libreria.example.org', 'sin seguidores ni otros números que cambian solos')
+        [h] = cn.trayectorias({**docs, 'p': {'profile_username': 'libreria', 'published_at': '2026-10-02', 'text': 'cumplimos 5 años'}})
+        self.assertEqual((h['datos']['desde'], h['documento']), (1998, url), 'el perfil vale más que un aniversario')
+        self.assertEqual(cn.trayectorias(con(biography='Abierto desde las 20. 12 años de fiesta')), [])
+        self.assertEqual(con(), {})
 
     def test_el_informe_dice_que_no_se_pudo_leer(self):
         self.assertEqual([(x['cuenta'], x['codigo']) for x in self.correr()[0]['sin_leer']['cuentas']], [('cuenta.borrada', 110), ('sin.permiso', 190)])
