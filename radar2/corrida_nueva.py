@@ -42,6 +42,8 @@ REUNE = re.compile(r'\b(?:club de lectura|grupo de lectura|ronda de|milonga|pena
 # Trayectoria: sólo si la cuenta habla de sí misma. "A 50 años de..." o el aniversario de una banda no cuentan.
 ANIOS = re.compile(r'\b(\d{1,3}) anos (?:aniversario )?(?:de(?:l| la)? )?(.{4,40})')
 ANIOS_PROPIOS = re.compile(r'\b(?:cumplimos (\d{1,3}) anos|hace (?:ya )?(\d{1,3}) anos (?:que )?(?:venimos|llegamos|abrimos|empezamos|nacimos|arrancamos|estamos|existimos))\b')
+# En su perfil la cuenta sí habla de sí misma: ahí alcanza con el año.
+ANIO_EN_PERFIL = re.compile(r'\b(?:desde(?: el)?|fundad[oa]s? en|est) ((?:18|19|20)\d\d)\b')
 # Un aviso de cierre trae fechas, pero no anuncia un evento.
 CIERRE = re.compile(r'\b(?:permanecera|permanece|estara|estaremos|esta|estamos|permaneceremos) cerrad[oa]s?\b|\bcerrad[oa]s? por (?:receso|vacaciones|feriado|refaccion(?:es)?|obras?)\b')
 # Una línea que sólo dice cuántas entradas quedan no nombra el evento.
@@ -103,6 +105,19 @@ def visitadas(instagram):
         propio = r.get('http_status') == 400 and r.get('meta_error_code') not in ERRORES_GENERALES
         if respondio or propio:
             salida.append({'id': 'instagram:' + r['username'], 'ultimo_posteo': r.get('latest_publication_at') or None})
+    return salida
+
+
+def perfiles(instagram):
+    """Lo que cada cuenta dice de sí: nombre, presentación y web. Ahí suelen estar la dirección y los cambios de nombre.
+    La dirección lleva #perfil para no pisar lo que se haya guardado con el enlace de la cuenta."""
+    salida = {}
+    for r in instagram.get('results', []):
+        datos = (r.get('meta_profile_v1') or {}).get('fields') or {}
+        texto = '\n'.join(datos[k].strip() for k in ('name', 'biography', 'website') if (datos.get(k) or '').strip())
+        if texto:
+            url = f"https://www.instagram.com/{r['username']}/#perfil"
+            salida[url] = {'url': url, 'profile_username': r['username'], 'text': texto, 'perfil': True}
     return salida
 
 
@@ -186,10 +201,15 @@ def hallazgos(propuestas, documentos):
 
 
 def trayectorias(documentos):
-    """Desde qué año funciona cada cuenta, según sus aniversarios. Un hallazgo por cuenta."""
-    dichos = {}
+    """Desde qué año funciona cada cuenta, según su perfil o sus aniversarios. Un hallazgo por cuenta."""
+    dichos, propios = {}, {}
     for url, d in sorted(documentos.items()):
         cuenta, publicado = d.get('profile_username'), str(d.get('published_at') or '')[:4]
+        if d.get('perfil'):
+            anio = ANIO_EN_PERFIL.search(norm(d['text']))
+            if anio and int(anio[1]) <= datetime.now(ZONA).year:
+                propios[cuenta] = (int(anio[1]), url)
+            continue
         if not cuenta or not publicado.isdigit():
             continue
         texto, propio = norm(d.get('text')), re.sub(r'[^a-z0-9]', '', cuenta.lower())
@@ -205,10 +225,15 @@ def trayectorias(documentos):
             if 1 <= n <= 150:
                 dichos.setdefault(cuenta, {}).setdefault(int(publicado) - n, []).append(url)
     salida = []
-    for cuenta, anos in sorted(dichos.items()):
-        desde = min(anos, key=lambda a: (-len(anos[a]), a))
+    for cuenta in sorted({**dichos, **propios}):
+        if cuenta in propios:
+            desde, url = propios[cuenta]
+        else:
+            anos = dichos[cuenta]
+            desde = min(anos, key=lambda a: (-len(anos[a]), a))
+            url = anos[desde][0]
         salida.append({'id': sha('dato|trayectoria|' + cuenta), 'bandeja': 'dato', 'titulo': f'Funciona desde {desde}',
-                       'documento': anos[desde][0], 'datos': {'dato': 'trayectoria', 'desde': desde, 'cuenta': cuenta}})
+                       'documento': url, 'datos': {'dato': 'trayectoria', 'desde': desde, 'cuenta': cuenta}})
     return salida
 
 
@@ -256,15 +281,16 @@ def correr(conn, corrida, completa, carpeta, recolector=Collector):
     if not c.docs:
         raise RuntimeError('NO_SE_LEYO_NINGUNA_FUENTE')
     resultado = reconcile({'documents': list(c.docs.values()), 'proposals': list(c.proposals.values())}, [])
-    encontrados = hallazgos(resultado['proposals'], c.docs) + trayectorias(c.docs)
+    documentos = {**c.docs, **perfiles(instagram)}
+    encontrados = hallazgos(resultado['proposals'], c.docs) + trayectorias(documentos)
     controlar_corrida('antes de guardar')
     escritos = {'documentos': 0, 'hallazgos': 0}
-    for lote in lotes(corrida, c.docs, encontrados, visitadas(instagram)):
+    for lote in lotes(corrida, documentos, encontrados, visitadas(instagram)):
         r = consultar(conn, 'SELECT poraca.registrar($1::jsonb) AS r', [json.dumps(lote, ensure_ascii=False)])[0]['r']
         r = json.loads(r) if isinstance(r, str) else r
         for k in escritos:
             escritos[k] += r.get(k, 0)
-    return {'corrida': corrida, 'estado': 'guardada', 'documentos': len(c.docs), 'hallazgos': len(encontrados), 'escritos': escritos,
+    return {'corrida': corrida, 'estado': 'guardada', 'documentos': len(documentos), 'hallazgos': len(encontrados), 'escritos': escritos,
             'instagram': {k: instagram.get(k) for k in ('status', 'queries_sent', 'accounts_successful', 'accounts_failed')},
             'sin_leer': errores(c, instagram), 'leido_de_la_base_kb': round(leidos() / 1024, 1)}
 
