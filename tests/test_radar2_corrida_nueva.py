@@ -22,7 +22,7 @@ def posteo(n, texto):
 
 
 POSTEOS = {
-    'guajira.bar': {'status': 'MEDIA_RETURNED', 'posts': [posteo(1, 'Taller de percusión. Inscripción abierta'), posteo(2, 'Clases de percusión todos los martes'), posteo(3, 'Gracias por venir'), posteo(4, 'La sala permanecerá cerrada por receso de verano del ' + DIA[8:] + '/' + DIA[5:7] + '/' + DIA[:4])]},
+    'guajira.bar': {'status': 'MEDIA_RETURNED', 'posts': [posteo(1, 'Taller de percusión. Inscripción abierta'), posteo(2, 'Club de lectura, y clases de percusión todos los martes'), posteo(3, 'Vuelve el club de lectura'), posteo(4, 'La sala permanecerá cerrada por receso de verano del ' + DIA[8:] + '/' + DIA[5:7] + '/' + DIA[:4])]},
     'cuenta.borrada': {'status': 'OFFICIAL_API_ERROR', 'http_status': 400, 'meta_error_code': 110, 'posts': []},
     'sin.permiso': {'status': 'OFFICIAL_API_ERROR', 'http_status': 400, 'meta_error_code': 190, 'posts': []},
 }
@@ -59,8 +59,8 @@ class CorridaNueva(unittest.TestCase):
         self.assertEqual(informe['estado'], 'guardada')
         por = {h['bandeja']: h for h in lote['hallazgos']}
         self.assertEqual((por['evento']['titulo'], por['evento']['fecha'], por['evento']['lugar'], por['evento']['datos']['hora'], por['evento']['datos']['categoria']), ('Recital de prueba', DIA, 'Guajira', '09:00', 'musica'))
-        self.assertEqual(por['actividad']['datos'], {'funcion': 'ensena', 'cuenta': 'guajira.bar'})
-        self.assertEqual(len(lote['hallazgos']), 2, 'dos anuncios del mismo taller son un solo hallazgo')
+        self.assertEqual(por['actividad']['datos'], {'funcion': 'reune', 'cuenta': 'guajira.bar'})
+        self.assertEqual(len(lote['hallazgos']), 2, 'dos anuncios del mismo grupo son un solo hallazgo y las clases no son ninguno')
         self.assertEqual(len(lote['documentos']), 5)
 
     def test_un_aviso_de_cierre_no_es_un_evento(self):
@@ -85,6 +85,23 @@ class CorridaNueva(unittest.TestCase):
                 ('ÚLTIMAS LOCALIDADES', 'ÚLTIMAS LOCALIDADES\n📆 SÁBADO 26.12', 'ÚLTIMAS LOCALIDADES'),
                 ('Otro título', '', 'Otro título')):
             [h] = cn.hallazgos([{'id': '1', 'document_url': 'u', 'title': titulo, 'date': DIA}], {'u': {'url': 'u', 'profile_username': 'sala', 'text': texto}})
+            self.assertEqual(h['titulo'], esperado)
+
+    def test_el_precio_no_va_en_el_titulo(self):
+        for titulo, esperado in (
+                ('llega susanarapoport con su Concierto de Cantantes con 🏷️ $8.000 en preventa y $10.000 en puerta.', 'llega susanarapoport con su Concierto de Cantantes'),
+                ('llega seattlegrungelp con un umplugged único. Las 🏷️ a $5.000 en preventa', 'llega seattlegrungelp con un umplugged único'),
+                ('se sube al escenario paradoja_banda_ junto a Fafo y lagranwillyrock consumición 🏷️ a $15.000.', 'se sube al escenario paradoja_banda_ junto a Fafo y lagranwillyrock'),
+                ('Milonga en la plaza, a la gorra', 'Milonga en la plaza'),
+                ('Recital de verano - Entrada libre y gratuita', 'Recital de verano'),
+                ('Ciclo de cine (entradas a $3.000)', 'Ciclo de cine'),
+                ('Entrada en calor, obra de teatro', 'Entrada en calor, obra de teatro'),
+                ('Luego de agotar las localidades, nueva función', 'Luego de agotar las localidades, nueva función'),
+                ('Festival gratuito del Bosque', 'Festival gratuito del Bosque'),
+                ('Aire libre y vino', 'Aire libre y vino'),
+                ('Fiesta con las amigas, con', 'Fiesta con las amigas, con'),
+                ('$ 6.000', '$ 6.000')):
+            [h] = cn.hallazgos([{'id': '1', 'document_url': 'u', 'title': titulo, 'date': DIA}], {'u': {'url': 'u', 'source': 'Agenda'}})
             self.assertEqual(h['titulo'], esperado)
 
     def test_la_madrugada_es_de_la_noche_en_que_se_sale(self):
