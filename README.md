@@ -19,6 +19,7 @@ Junta anuncios culturales de La Plata (agendas, webs e Instagram por la vía ofi
 1. El programador de Vercel (proyecto `poraca-lp-privado`, archivo `vercel.json` de `poraca-lp`) pide la corrida a las 05:27, 13:27 y 20:27, hora argentina. Llega con menos de 15 minutos de demora.
 2. Los horarios de GitHub son el respaldo, 90 minutos después. Suelen llegar horas tarde. Si el turno ya se guardó, no hacen nada.
 3. `radar2/corrida_nueva.py` comprueba la base y el permiso, pregunta qué cuentas toca visitar, junta, interpreta y guarda propuestas. No relee el historial y no puede aprobar nada.
+4. Si Genda no responde por falta de conexión, vuelve a intentarlo hasta dos veces al final de la corrida.
 
 - **Qué lee:** 05:27, todas las agendas; 13:27 y 20:27, sólo la del día. Todas visitan hasta 20 cuentas de Instagram.
 - **Pausa:** lo automático no corre si la variable `RADAR_ACTIVO` no vale `si`. Necesita la autorización de Diego y el secreto `RADAR_BASE_URL`.
