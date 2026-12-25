@@ -18,6 +18,9 @@ CLOCK=re.compile(r'(?<![\d.])([01]?\d|2[0-3])(?:[:.]([0-5]\d))?\s*(?:a\s*\d{1,2}
 PAST=re.compile(r'\b(postales|pasado|vivimos|presentaron|presento|nos quedaron|gracias por acompanarnos|asi vivimos|despide)\b')
 CULTURE=re.compile(r'proyeccion|tango|ceramica|cine|obra|teatro|taller|workshop|masterclass|milonga|fiesta|ciclo|concierto|recital|inaugur|muestra|festival|musica|musicaliza|libros|lectura|banda|entrada|cabina|en vivo')
 
+# "31 de diciembre de 1999" es el argumento de una obra o una efeméride: no dice cuándo es el evento.
+OTRO_SIGLO=re.compile(r'\s*(?:del?\s+|/\s*)1[5-9]\d\d\b')
+
 def anchor(d):
  try:return datetime.fromisoformat(d['published_at'].replace('Z','+00:00')).astimezone(ZONE).date()
  except (KeyError,ValueError,TypeError):return None
@@ -30,6 +33,7 @@ def dates(text,base):
  if not base:return out
  n=fold(text)
  for m in DATE.finditer(n):
+  if OTRO_SIGLO.match(n,m.end()):continue
   try:
    month=int(m[2]) if m[2] else MONTHS[m[3].lower()]
    # Year close to publication, including December announcements for January.

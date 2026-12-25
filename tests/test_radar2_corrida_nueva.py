@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'radar2'))
 import corrida_nueva as cn
+from caption import dates
 from collector import Collector
 
 DIA = (date.today() + timedelta(days=5)).isoformat()
@@ -182,6 +183,53 @@ class CorridaNueva(unittest.TestCase):
         class C:
             checks = [{'url': 'https://e.org/a?token=x', 'error': 'HTTPError: detalle privado'}, {'phase': 'genda', 'error': 'KeyError'}, {'url': 'https://e.org/b', 'status': 200}]
         self.assertEqual(cn.errores(C, {})['fuentes'], [{'fuente': 'e.org/a', 'error': 'HTTPError'}, {'fuente': 'genda', 'error': 'KeyError'}])
+
+    def test_una_fecha_de_gira_no_es_un_evento_de_la_plata(self):
+        gira = ('En LA PLATA:\n📆 19/12 | 0hs | ciudaddegatos\n\nEn MAR DEL PLATA:\n📆 25/12 | brewhousepuertomdp\n\nEn BENITO JUÁREZ;\n📆 26/12 | festivaldelamistad\n'
+                'Este Domingo 27/12 en NECOCHEA\n📆 27/12 | NECOCHEA | wo_cultural\n⭐ 13/2 | La Plata\n⭐ 14/2 | Buenos Aires')
+        for texto, dia, esperado in (
+                (gira, '2026-12-19', False), (gira, '2026-12-25', True), (gira, '2026-12-26', True), (gira, '2026-12-27', True),
+                (gira, '2027-02-13', False), (gira, '2027-02-14', True),
+                ('📆 25/12 | MDQ | brewhouse\n📆 26/12 | B JUÁREZ | festival', '2026-12-26', True),
+                ('🗓️ Martes 22 de diciembre | 18:00hs.\n\n📍 Museo MAR, Mar del Plata.', '2026-12-22', True),
+                ('📍 Viernes 16/10 a las 19hs en cckonex (Sarmiento 3131, CABA)', '2026-10-16', True),
+                ('Martes 8/12 a las 17 en la escuela de arte de Berisso (Montevideo y 11)', '2026-12-08', False),
+                ('Viernes 8/1 en Casa Quilmes, 53 casi 6', '2027-01-08', False),
+                ('Viernes 8/1\n📍 Calle 7 y 50, Buenos Aires', '2027-01-08', False),
+                ('Viernes 8/1\n📍 Calle 7 y 50, La Plata, Buenos Aires', '2027-01-08', False),
+                ('Vienen de tocar en Rosario y el 8/1 están en Pura Vida', '2027-01-08', False),
+                ('8/1 | Guajira\n8/1 | CABA | otra sala', '2027-01-08', False),
+                ('Viernes 8 en Guajira', '2027-01-08', False), ('', '2027-01-08', False)):
+            self.assertEqual(cn.de_gira(texto, dia), esperado, (texto[:60], dia))
+        doc = {'u': {'url': 'u', 'profile_username': 'orquesta', 'text': gira}}
+        quedan = cn.hallazgos([{'id': d, 'document_url': 'u', 'title': 'Gira', 'date': d} for d in ('2026-12-19', '2026-12-25', '2026-12-27')], doc)
+        self.assertEqual([h['fecha'] for h in quedan], ['2026-12-19'])
+
+    def test_la_fecha_del_argumento_no_es_la_del_evento(self):
+        obra = 'Una comedia. Es 31 de diciembre de 1999 y transmiten un programa.\nSábado 26 de septiembre – 21:00 hs'
+        self.assertEqual([x[2].isoformat() for x in dates(obra, date(2026, 9, 13))], ['2026-09-26'])
+        self.assertEqual(dates('El 6/10/1887 nacía Le Corbusier', date(2026, 10, 6)), [])
+        self.assertEqual([x[2].isoformat() for x in dates('31 de diciembre de 2026', date(2026, 12, 1))], ['2026-12-31'])
+
+    def test_genda_se_reintenta_solo_si_no_hubo_conexion(self):
+        class Agenda:
+            def __init__(self, error, vuelve_en=99):
+                self.error, self.vuelve_en, self.veces, self.docs, self.checks = error, vuelve_en, 0, {}, []
+                self.genda(None)
+            def genda(self, start, days=1):
+                url = 'https://agendalaplata.ar/?fecha=' + DIA
+                if self.veces >= self.vuelve_en:
+                    self.docs[url] = {}
+                else:
+                    self.checks.append({'url': url, 'error': self.error})
+                self.veces += 1
+        for error, vuelve_en, veces, quedan in (
+                ('ROBOTS_CHECK_UNAVAILABLE_URLError', 1, 2, 0), ('URLError: x', 2, 3, 0), ('TimeoutError: x', 99, 3, 1),
+                ('ROBOTS_HTTP_403', 1, 1, 1), ('ROBOTS_DISALLOW', 1, 1, 1), ('HTTPError: HTTP Error 404', 1, 1, 1)):
+            c = Agenda(error, vuelve_en)
+            with patch.object(cn.time, 'sleep') as espera:
+                cn.reintentar_genda(c, False)
+            self.assertEqual((c.veces, espera.call_count, len(c.checks)), (veces, veces - 1, quedan), error)
 
     def test_dos_pasadas_iguales_entregan_lo_mismo(self):
         self.assertEqual(self.correr()[1], self.correr()[1])

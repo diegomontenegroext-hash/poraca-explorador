@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -19,12 +20,14 @@ from zoneinfo import ZoneInfo
 
 import persist
 from capabilities import norm
-from caption import interpret
+from caption import DATE, fold, interpret
 from collector import Collector, sha
+from extract import MONTHS
 from instagram_official_pilot import acquire
 from reconcile import reconcile
 from runtime import announce_credential_health
 from scheduled_dispatch import resolve_vercel_slot
+from territory import LOCALITIES
 from transfer_budget import controlar_corrida, leidos
 
 ZONA = ZoneInfo('America/Argentina/Buenos_Aires')
@@ -56,6 +59,15 @@ RENGLON = re.compile(r'\s*(?:📍|🕐|🕗|🕣|🕘|⏰|📆|🗓)')
 SIN_LUGARES = re.compile(r'\s*\(?\b(?:entradas agotadas|localidades agotadas|sold out|agotado)\b\)?\s*$|\s+(?:y )?gratis\s*$', re.I)
 # Precio, entrada libre y venta quedan fuera de Por Acá (Diego, 23/12/2026): se cortan del título desde donde empiezan.
 PRECIO = re.compile(r'(?:[\s.,;:|·+(-]|\b(?:con|las?|consumici[oó]n|y)\b)*(?:[🏷🎟🎫]|\(?\b(?:entradas?|anticipadas?|preventa|bono contribuci[oó]n|derecho de espect[aá]culo)\b[^.]{0,30}(?:\$|\bpesos\b|\blibre\b|\bgratis\b|\bgratuit)|\ba la gorra\b|\$\s?\d).*$', re.I | re.S)
+# Ciudades donde suelen girar los grupos y espacios que se siguen. Sólo cuentan si nombran el lugar de una fecha.
+AFUERA = {'mar del plata', 'mdq', 'mdp', 'necochea', 'benito juarez', 'b juarez', 'tandil', 'bahia blanca', 'olavarria', 'miramar',
+          'pinamar', 'villa gesell', 'chascomus', 'junin', 'pergamino', 'quilmes', 'caba', 'capital federal', 'buenos aires', 'bs as',
+          'bsas', 'rosario', 'santa fe', 'parana', 'cordoba', 'mendoza', 'tucuman', 'salta', 'neuquen', 'bariloche', 'montevideo'}
+LOCAL = re.compile(r'\b(?:' + '|'.join(sorted(LOCALITIES | {'lp'})) + r')\b')
+EN_AFUERA = re.compile(r'\ben (?:' + '|'.join(sorted(AFUERA)) + r')$')
+# Segundos de espera antes de cada nuevo intento, cuando una agenda no responde.
+ESPERAS = (30, 90)
+SIN_CONEXION = re.compile(r'(?:ROBOTS_CHECK_UNAVAILABLE_)?(?:URLError|TimeoutError|ConnectionResetError|RemoteDisconnected)\b')
 MADRUGADA = 'Empieza pasada la medianoche.'
 # Un error de estos vale para todas las cuentas: no se da por visitada ninguna que falló así.
 ERRORES_GENERALES = {4, 10, 17, 32, 102, 190, 200}
@@ -101,6 +113,26 @@ def juntar(c, completa, cuentas):
             c.proposals.pop(key)
         intentar('interpretar', lambda: interpret(c, d, conocidos))
     return instagram
+
+
+def reintentar_genda(c, completa, esperas=ESPERAS):
+    """Genda es la agenda principal: si no hubo conexión, se vuelve a intentar al final de la corrida.
+    Un permiso negado o un error de la página no se reintentan."""
+    def caidas():
+        return [x for x in c.checks if urlsplit(x.get('url') or '').hostname == 'agendalaplata.ar'
+                and x['url'] not in c.docs and SIN_CONEXION.match(str(x.get('error') or ''))]
+    for espera in esperas:
+        fallas = caidas()
+        if not fallas:
+            break
+        time.sleep(espera)
+        c.checks = [x for x in c.checks if x not in fallas]
+        try:
+            c.genda(datetime.now(ZONA).date(), days=7 if completa else 1)
+            if completa:
+                c.genda_theatre()
+        except Exception as exc:
+            c.checks.append({'phase': 'reintentar_genda', 'error': type(exc).__name__})
 
 
 def visitadas(instagram):
@@ -169,6 +201,40 @@ def no_abre(texto, fecha):
     return bool(fecha) and any(fecha in l and re.search(r'\b(?:no abrimos|no abriremos|cerrad[oa]s?)\b', norm(l)) for l in (texto or '').splitlines())
 
 
+def donde_es(renglon):
+    """'afuera', 'local' o None si el renglón no nombra una ciudad."""
+    if LOCAL.search(norm(renglon)):
+        return 'local'
+    partes = [norm(x) for x in re.split(r'[|,·()—–:]', renglon)]
+    # "Calle 7, Buenos Aires" suele ser la provincia: después de una coma no alcanza.
+    provincia = norm(renglon.rsplit(',', 1)[-1]) in ('buenos aires', 'bs as', 'bsas') and ',' in renglon
+    return 'afuera' if not provincia and any(x in AFUERA for x in partes) or EN_AFUERA.search(norm(renglon)) else None
+
+
+def de_gira(texto, dia):
+    """Una cuenta de La Plata también anuncia fechas en otras ciudades: "26/12 | Mar del Plata | ...".
+    Sólo se descarta si cada renglón que nombra esa fecha la ubica afuera; ante la duda, queda para revisar."""
+    lineas = [l.strip() for l in (texto or '').splitlines() if l.strip()]
+    def fechas(linea):
+        return [(int(m[2] or MONTHS[m[3]]), int(m[1])) for m in DATE.finditer(fold(linea))]
+    buscada, lugares = (int(dia[5:7]), int(dia[8:])), []
+    for i, linea in enumerate(lineas):
+        if buscada not in fechas(linea):
+            continue
+        donde = donde_es(linea)
+        if not donde and i and re.search(r'[:;]$', lineas[i - 1]):  # "En MAR DEL PLATA:" encabeza la fecha
+            donde = donde_es(lineas[i - 1])
+        if not donde:
+            for siguiente in lineas[i + 1:i + 3]:
+                if fechas(siguiente):
+                    break
+                if siguiente.startswith('📍'):
+                    donde = donde_es(siguiente)
+                    break
+        lugares.append(donde)
+    return bool(lugares) and set(lugares) == {'afuera'}
+
+
 def noche(dia, hora, evidencia, titulo='', texto=''):
     """Criterio de Diego: lo que empieza pasada la medianoche es de la noche en que se sale, a las 23:59.
     Los flyers y las agendas ya ponen esa fecha; los datos estructurados de una página ponen el día siguiente."""
@@ -204,6 +270,7 @@ def hallazgos(propuestas, documentos):
         if cuenta:
             titulo = re.sub(r'^[—–-]\s*', '', titulo)
             if CIERRE.search(norm(titulo)) or p.get('date') and (
+                    de_gira(d.get('text'), p['date']) or
                     ENCABEZADO.fullmatch(norm(titulo)) or GUIA_DEL_DIA.fullmatch(titulo) or no_abre(d.get('text'), (p.get('field_evidence') or {}).get('date'))):
                 continue
         if p.get('date') and p.get('kind') not in ('historical', 'retrospective'):
@@ -309,6 +376,7 @@ def correr(conn, corrida, completa, carpeta, recolector=Collector):
     pendientes = consultar(conn, "SELECT id FROM poraca.cuentas_por_visitar WHERE id LIKE 'instagram:%' LIMIT " + str(CUENTAS_POR_CORRIDA))
     c = recolector(carpeta)
     instagram = juntar(c, completa, [f['id'].split(':', 1)[1] for f in pendientes])
+    reintentar_genda(c, completa)
     if not c.docs:
         raise RuntimeError('NO_SE_LEYO_NINGUNA_FUENTE')
     resultado = reconcile({'documents': list(c.docs.values()), 'proposals': list(c.proposals.values())}, [])
